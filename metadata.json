@@ -1,0 +1,6 @@
+{
+  "name": "دورك — تنظيم طوابير الوقود",
+  "description": "نظام تنظيم مساربة المشتقات النفطية بطابور افتراضي ودفعات زمنية آمنة",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
