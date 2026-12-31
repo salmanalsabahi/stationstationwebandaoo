@@ -401,7 +401,7 @@ class _StationOpsScreenState extends State<StationOpsScreen> {
 
     // Auto-match plate if booking is in current called batch for ultra-fast 2-second verification
     final match = _overview?.activeBatchBookings
-        .cast<BookingDetail?>()
+        .cast<StationBatchBooking?>()
         .firstWhere(
           (b) => b != null && (b.qrToken.toUpperCase() == clean || b.manualCode == clean),
           orElse: () => null,

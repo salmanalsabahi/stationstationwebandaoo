@@ -891,7 +891,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
           final matchingLane = selectedVehicle == null
               ? (st.fuels.isNotEmpty ? st.fuels.first : null)
               : st.fuels
-                  .cast<StationFuelSummary?>()
+                  .cast<StationFuelLane?>()
                   .firstWhere((f) => f?.fuelType == selectedVehicle.fuelType, orElse: () => null);
           final canBook = matchingLane?.canBook == true && !_bookingInProgress && _activeBooking == null;
 
