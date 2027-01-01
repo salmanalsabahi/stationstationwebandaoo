@@ -16,6 +16,7 @@ import {
   runInTransaction,
   writeAuditLog,
 } from './server/db.ts';
+import { isFcmConfigured } from './server/fcm.ts';
 import {
   checkLoginRateLimit,
   clearLoginFailures,
@@ -89,7 +90,7 @@ app.get('/api/v1/health', async (_req: Request, res: Response) => {
   try {
     await dbGet('SELECT 1 as ok');
     const info = dbInfo();
-    res.json({ ok: true, dbEngine: info.engine, database: info.database });
+    res.json({ ok: true, dbEngine: info.engine, database: info.database, fcmConfigured: isFcmConfigured() });
   } catch (err) {
     handleRouteError(res, err);
   }
@@ -267,6 +268,7 @@ app.post('/api/v1/auth/login', async (req: Request, res: Response) => {
     }
 
     clearLoginFailures(cleanedPhone);
+    await dbRun(`UPDATE users SET last_login_at = ? WHERE id = ?`, new Date().toISOString(), row.id);
     const token = await createSession(row.id);
     const user = await loadUserWithStation(row.id);
 
@@ -579,6 +581,67 @@ app.post('/api/v1/notifications/read-all', requireAuth, async (req: AuthedReques
       new Date().toISOString(),
       req.user!.id
     );
+    res.json({ ok: true });
+  } catch (err) {
+    handleRouteError(res, err);
+  }
+});
+
+app.post('/api/v1/notifications/device-token', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const rawToken = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    const platform =
+      req.body?.platform === 'ios' || req.body?.platform === 'web' ? String(req.body.platform) : 'android';
+
+    if (rawToken.length < 20 || rawToken.length > 300) {
+      throw new DomainError(400, 'INVALID_DEVICE_TOKEN', 'رمز الجهاز للإشعارات غير صالح.');
+    }
+
+    const nowIso = new Date().toISOString();
+    const existing = await dbGet<{ id: number }>(
+      `SELECT id FROM user_device_tokens WHERE token = ?`,
+      rawToken
+    );
+
+    if (existing) {
+      await dbRun(
+        `UPDATE user_device_tokens SET user_id = ?, platform = ?, updated_at = ? WHERE id = ?`,
+        req.user!.id,
+        platform,
+        nowIso,
+        existing.id
+      );
+    } else {
+      await dbRun(
+        `INSERT INTO user_device_tokens (user_id, token, platform, updated_at) VALUES (?, ?, ?, ?)`,
+        req.user!.id,
+        rawToken,
+        platform,
+        nowIso
+      );
+    }
+
+    res.json({ ok: true, fcmConfigured: isFcmConfigured() });
+  } catch (err) {
+    handleRouteError(res, err);
+  }
+});
+
+app.delete('/api/v1/notifications/device-token', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const rawToken =
+      typeof req.body?.token === 'string'
+        ? req.body.token.trim()
+        : typeof req.query.token === 'string'
+          ? req.query.token.trim()
+          : '';
+    if (rawToken) {
+      await dbRun(
+        `DELETE FROM user_device_tokens WHERE token = ? AND user_id = ?`,
+        rawToken,
+        req.user!.id
+      );
+    }
     res.json({ ok: true });
   } catch (err) {
     handleRouteError(res, err);
@@ -1099,7 +1162,7 @@ app.get('/api/v1/admin/overview', requireAuth, requireRoles('admin', 'support'),
               (SELECT COUNT(*) FROM fueling_records fr WHERE fr.station_id = s.id AND fr.is_manual_exception = 1) as exceptions_count,
               (SELECT COUNT(*) FROM fueling_records fr WHERE fr.station_id = s.id) as completed_fills,
               (SELECT COUNT(*) FROM bookings bk JOIN fuel_allocations fa2 ON fa2.id = bk.allocation_id WHERE fa2.station_id = s.id AND bk.status = 'no_show') as no_show_count,
-              (SELECT COUNT(*) FROM bookings bk JOIN fuel_allocations fa3 ON fa3.id = bk.allocation_id WHERE fa3.station_id = s.id AND bk.status IN ('booked', 'called', 'arrived', 'waitlisted')) as active_waiting_count
+              (SELECT COUNT(*) FROM bookings bk JOIN fuel_allocations fa3 ON fa3.id = bk.allocation_id WHERE fa3.station_id = s.id AND bk.status IN ('waiting', 'booked', 'called', 'arrived', 'waitlisted')) as active_waiting_count
        FROM stations s ORDER BY s.id ASC`
     );
 
@@ -1324,7 +1387,16 @@ app.patch('/api/v1/admin/broadcast/:id/deactivate', requireAuth, requireRoles('a
 
 app.get('/api/v1/admin/stations', requireAuth, requireRoles('admin', 'support'), async (_req: AuthedRequest, res: Response) => {
   try {
-    const rows = await dbAll(`SELECT * FROM stations ORDER BY id DESC`);
+    const todayPrefix = new Date().toISOString().slice(0, 10);
+    const rows = await dbAll(
+      `SELECT s.*,
+              (SELECT COUNT(*) FROM station_staff ss WHERE ss.station_id = s.id) as staff_count,
+              (SELECT COUNT(*) FROM fuel_allocations fa WHERE fa.station_id = s.id AND fa.status = 'open') as open_allocs_count,
+              (SELECT COUNT(*) FROM bookings bk WHERE bk.station_id = s.id AND bk.created_at LIKE ?) as today_bookings_count
+       FROM stations s
+       ORDER BY s.id DESC`,
+      `${todayPrefix}%`
+    );
     res.json({ ok: true, stations: rows });
   } catch (err) {
     handleRouteError(res, err);
@@ -1333,22 +1405,60 @@ app.get('/api/v1/admin/stations', requireAuth, requireRoles('admin', 'support'),
 
 app.post('/api/v1/admin/stations', requireAuth, requireRoles('admin'), async (req: AuthedRequest, res: Response) => {
   try {
-    const { name, city, area, address } = req.body ?? {};
-    if (typeof name !== 'string' || !name.trim() || typeof city !== 'string' || !city.trim()) {
-      throw new DomainError(400, 'INVALID_STATION', 'يرجى إدخال اسم المحطة والمدينة.');
+    const {
+      name,
+      code,
+      status,
+      phone,
+      governorate,
+      city,
+      area,
+      address,
+      pumpsCar,
+      pumpsMotorcycle,
+    } = req.body ?? {};
+    if (typeof name !== 'string' || !name.trim()) {
+      throw new DomainError(400, 'INVALID_STATION', 'يرجى إدخال اسم المحطة.');
     }
+    const resolvedCity = String(city ?? '').trim() || String(governorate ?? '').trim();
+    if (!resolvedCity) {
+      throw new DomainError(400, 'INVALID_STATION_CITY', 'يرجى إدخال المحافظة أو المدينة.');
+    }
+    const validStatus = status === 'pending' || status === 'suspended' ? status : 'active';
+    const cleanCode = typeof code === 'string' && code.trim() ? code.trim().toUpperCase().slice(0, 32) : '';
+    if (cleanCode) {
+      const dupCode = await dbGet(`SELECT id FROM stations WHERE code = ?`, cleanCode);
+      if (dupCode) {
+        throw new DomainError(409, 'STATION_CODE_EXISTS', 'رمز المحطة مستخدم مسبقاً لمحطة أخرى.');
+      }
+    }
+
+    const carPumpsNum = Math.max(1, Math.min(20, Math.round(Number(pumpsCar ?? 2) || 2)));
+    const motoPumpsNum = Math.max(0, Math.min(20, Math.round(Number(pumpsMotorcycle ?? 1) || 0)));
     const nowIso = new Date().toISOString();
+
     const result = await dbRun(
-      `INSERT INTO stations (name, city, area, address, status, approved_at, created_at) VALUES (?, ?, ?, ?, 'active', ?, ?)`,
+      `INSERT INTO stations (code, name, governorate, city, area, address, phone, pumps_car, pumps_motorcycle, status, approved_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      cleanCode || null,
       name.trim(),
-      city.trim(),
+      String(governorate ?? '').trim(),
+      resolvedCity,
       String(area ?? '').trim(),
       String(address ?? '').trim(),
-      nowIso,
+      cleanPhone(phone),
+      carPumpsNum,
+      motoPumpsNum,
+      validStatus,
+      validStatus === 'active' ? nowIso : null,
       nowIso
     );
 
     const stationId = Number(result.lastInsertRowid);
+    if (!cleanCode) {
+      await dbRun(`UPDATE stations SET code = ? WHERE id = ?`, `ST-${String(stationId).padStart(2, '0')}`, stationId);
+    }
+
     await writeAuditLog({
       actorId: req.user!.id,
       actorName: req.user!.name,
@@ -1356,7 +1466,7 @@ app.post('/api/v1/admin/stations', requireAuth, requireRoles('admin'), async (re
       action: 'CREATE_STATION',
       entity: 'station',
       entityId: stationId,
-      details: `إضافة واعتماد محطة ${name.trim()} (${city.trim()})`,
+      details: `إضافة محطة ${name.trim()} (${cleanCode || `ST-${String(stationId).padStart(2, '0')}`}) — الحالة: ${validStatus}`,
     });
 
     res.status(201).json({ ok: true, id: stationId });
@@ -1397,25 +1507,79 @@ app.patch('/api/v1/admin/stations/:id/status', requireAuth, requireRoles('admin'
   }
 });
 
+app.delete('/api/v1/admin/stations/:id', requireAuth, requireRoles('admin'), async (req: AuthedRequest, res: Response) => {
+  try {
+    const stationId = Number(req.params.id);
+    if (!Number.isFinite(stationId) || stationId <= 0) {
+      throw new DomainError(400, 'INVALID_STATION_ID', 'معرف المحطة غير صالح.');
+    }
+
+    const station = await dbGet<{ id: number; name: string; city: string }>(
+      `SELECT id, name, city FROM stations WHERE id = ?`,
+      stationId
+    );
+    if (!station) {
+      throw new DomainError(404, 'STATION_NOT_FOUND', 'المحطة غير موجودة.');
+    }
+
+    await runInTransaction(async () => {
+      await dbRun(
+        `DELETE FROM waitlist_entries WHERE allocation_id IN (SELECT id FROM fuel_allocations WHERE station_id = ?)`,
+        stationId
+      );
+      await dbRun(`DELETE FROM fueling_records WHERE station_id = ?`, stationId);
+      await dbRun(
+        `UPDATE notifications SET related_booking_id = NULL WHERE related_booking_id IN (SELECT id FROM bookings WHERE station_id = ?)`,
+        stationId
+      );
+      await dbRun(`DELETE FROM bookings WHERE station_id = ?`, stationId);
+      await dbRun(
+        `DELETE FROM batches WHERE allocation_id IN (SELECT id FROM fuel_allocations WHERE station_id = ?)`,
+        stationId
+      );
+      await dbRun(`DELETE FROM fuel_allocations WHERE station_id = ?`, stationId);
+      await dbRun(`DELETE FROM station_staff WHERE station_id = ?`, stationId);
+      await dbRun(`UPDATE complaints SET station_id = NULL WHERE station_id = ?`, stationId);
+      await dbRun(`DELETE FROM stations WHERE id = ?`, stationId);
+    });
+
+    await writeAuditLog({
+      actorId: req.user!.id,
+      actorName: req.user!.name,
+      actorRole: req.user!.role,
+      action: 'DELETE_STATION',
+      entity: 'station',
+      entityId: stationId,
+      details: `حذف المحطة: ${station.name} (${station.city})`,
+    });
+
+    res.json({ ok: true, message: 'تم حذف المحطة وجميع بياناتها المرتبطة بنجاح.' });
+  } catch (err) {
+    handleRouteError(res, err);
+  }
+});
+
 app.get('/api/v1/admin/users', requireAuth, requireRoles('admin', 'support'), async (_req: AuthedRequest, res: Response) => {
   try {
-    const users = await dbAll(
-      `SELECT u.id, u.name, u.phone, u.role, u.status, u.no_show_count, u.restricted_until, u.created_at,
+    const users = await dbAll<{ role: string; status: string } & Record<string, unknown>>(
+      `SELECT u.id, u.name, u.phone, u.role, u.status, u.no_show_count, u.restricted_until, u.last_login_at, u.created_at,
               ss.station_id, s.name as station_name
        FROM users u
        LEFT JOIN station_staff ss ON ss.user_id = u.id
        LEFT JOIN stations s ON s.id = ss.station_id
-       ORDER BY u.id DESC LIMIT 100`
+       ORDER BY u.id DESC LIMIT 200`
     );
+
+    const activeAdminCount = users.filter((u) => u.role === 'admin' && u.status === 'active').length;
 
     const vehicles = await dbAll(
       `SELECT v.*, u.name as owner_name, u.phone as owner_phone
        FROM vehicles v
        JOIN users u ON u.id = v.user_id
-       ORDER BY v.id DESC LIMIT 100`
+       ORDER BY v.id DESC LIMIT 200`
     );
 
-    res.json({ ok: true, users, vehicles });
+    res.json({ ok: true, users, activeAdminCount, vehicles });
   } catch (err) {
     handleRouteError(res, err);
   }
@@ -1486,6 +1650,94 @@ app.post('/api/v1/admin/users', requireAuth, requireRoles('admin'), async (req: 
   }
 });
 
+app.patch('/api/v1/admin/users/:id', requireAuth, requireRoles('admin'), async (req: AuthedRequest, res: Response) => {
+  try {
+    const targetId = Number(req.params.id);
+    const { role, status, stationId } = req.body ?? {};
+    const existing = await dbGet<{ id: number; name: string; role: string; status: string }>(
+      `SELECT id, name, role, status FROM users WHERE id = ?`,
+      targetId
+    );
+    if (!existing) {
+      throw new DomainError(404, 'USER_NOT_FOUND', 'المستخدم غير موجود.');
+    }
+
+    const nextRole = role ?? existing.role;
+    const nextStatus = status ?? existing.status;
+
+    if (!['driver', 'station_staff', 'station_manager', 'support', 'admin'].includes(nextRole)) {
+      throw new DomainError(400, 'INVALID_ROLE', 'الدور المطلوب غير صالح.');
+    }
+    if (!['active', 'restricted', 'suspended'].includes(nextStatus)) {
+      throw new DomainError(400, 'INVALID_STATUS', 'الحالة غير صالحة.');
+    }
+    if (targetId === req.user!.id && (nextStatus !== 'active' || nextRole !== 'admin')) {
+      throw new DomainError(400, 'CANNOT_LOCK_SELF', 'لا يمكنك إيقاف حسابك الحالي أو سحب صلاحية الإدارة من نفسك.');
+    }
+
+    if (existing.role === 'admin' && existing.status === 'active' && (nextRole !== 'admin' || nextStatus !== 'active')) {
+      const adminRow = await dbGet<{ c: number }>(`SELECT COUNT(*) as c FROM users WHERE role = 'admin' AND status = 'active'`);
+      if (Number(adminRow?.c ?? 0) <= 1) {
+        throw new DomainError(400, 'LAST_ADMIN_PROTECTED', 'لا يمكن تعديل أو إيقاف حساب الإدارة النشط الوحيد حتى لا تُقفل اللوحة.');
+      }
+    }
+
+    if ((nextRole === 'station_staff' || nextRole === 'station_manager') && !stationId) {
+      const existingStaff = await dbGet<{ station_id: number }>(`SELECT station_id FROM station_staff WHERE user_id = ?`, targetId);
+      if (!existingStaff) {
+        throw new DomainError(400, 'STATION_REQUIRED', 'يجب ربط موظف أو مدير المحطة بمحطة محددة.');
+      }
+    }
+
+    await runInTransaction(async () => {
+      await dbRun(
+        `UPDATE users SET role = ?, status = ?, restricted_until = CASE WHEN ? = 'active' THEN NULL ELSE restricted_until END WHERE id = ?`,
+        nextRole,
+        nextStatus,
+        nextStatus,
+        targetId
+      );
+
+      if (nextRole === 'station_staff' || nextRole === 'station_manager') {
+        const staffRole = nextRole === 'station_manager' ? 'manager' : 'staff';
+        const curStaff = await dbGet<{ id: number; station_id: number }>(`SELECT id, station_id FROM station_staff WHERE user_id = ?`, targetId);
+        const resolvedStationId = stationId ? Number(stationId) : curStaff?.station_id;
+        if (curStaff && resolvedStationId) {
+          await dbRun(`UPDATE station_staff SET station_id = ?, staff_role = ? WHERE user_id = ?`, resolvedStationId, staffRole, targetId);
+        } else if (resolvedStationId) {
+          await dbRun(
+            `INSERT INTO station_staff (station_id, user_id, staff_role, created_at) VALUES (?, ?, ?, ?)`,
+            resolvedStationId,
+            targetId,
+            staffRole,
+            new Date().toISOString()
+          );
+        }
+      } else {
+        await dbRun(`DELETE FROM station_staff WHERE user_id = ?`, targetId);
+      }
+
+      if (nextStatus === 'suspended') {
+        await revokeUserSessions(targetId);
+      }
+
+      await writeAuditLog({
+        actorId: req.user!.id,
+        actorName: req.user!.name,
+        actorRole: req.user!.role,
+        action: 'UPDATE_USER_ACCESS',
+        entity: 'user',
+        entityId: targetId,
+        details: `تحديث صلاحية/حالة ${existing.name} إلى الدور (${nextRole}) والحالة (${nextStatus})`,
+      });
+    });
+
+    res.json({ ok: true, message: 'تم حفظ تعديلات الدور والحالة بنجاح.' });
+  } catch (err) {
+    handleRouteError(res, err);
+  }
+});
+
 app.patch('/api/v1/admin/users/:id/status', requireAuth, requireRoles('admin'), async (req: AuthedRequest, res: Response) => {
   try {
     const targetId = Number(req.params.id);
@@ -1540,6 +1792,237 @@ app.patch('/api/v1/admin/vehicles/:id/priority', requireAuth, requireRoles('admi
   }
 });
 
+app.get('/api/v1/admin/allocations', requireAuth, requireRoles('admin', 'support'), async (req: AuthedRequest, res: Response) => {
+  try {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const stationId = Number(req.query.stationId || 0);
+    const fuelType = typeof req.query.fuelType === 'string' ? req.query.fuelType : 'all';
+    const status = typeof req.query.status === 'string' ? req.query.status : 'all';
+
+    const where: string[] = [];
+    const params: unknown[] = [];
+
+    if (q) {
+      where.push(`(s.name LIKE ? OR COALESCE(s.code, '') LIKE ? OR s.city LIKE ?)`);
+      params.push(`%${q}%`, `%${q}%`, `%${q}%`);
+    }
+    if (stationId > 0) {
+      where.push(`fa.station_id = ?`);
+      params.push(stationId);
+    }
+    if (fuelType === 'petrol' || fuelType === 'diesel') {
+      where.push(`fa.fuel_type = ?`);
+      params.push(fuelType);
+    }
+    if (['draft', 'open', 'paused', 'closed', 'emergency_stopped'].includes(status)) {
+      where.push(`fa.status = ?`);
+      params.push(status);
+    }
+
+    const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+    const allocations = await dbAll(
+      `SELECT fa.*, s.name as station_name, s.code as station_code, s.city as station_city,
+              (SELECT COUNT(*) FROM batches b WHERE b.allocation_id = fa.id) as batches_count,
+              (SELECT COUNT(*) FROM bookings bk WHERE bk.allocation_id = fa.id AND bk.status IN ('waiting', 'called', 'arrived', 'waitlisted')) as active_bookings_count
+       FROM fuel_allocations fa
+       JOIN stations s ON s.id = fa.station_id
+       ${whereSql}
+       ORDER BY fa.id DESC
+       LIMIT 120`,
+      ...params
+    );
+
+    const todayPrefix = new Date().toISOString().slice(0, 10);
+    const liveBatches = await dbAll(
+      `SELECT b.*, fa.fuel_type, fa.station_id, s.name as station_name, s.code as station_code
+       FROM batches b
+       JOIN fuel_allocations fa ON fa.id = b.allocation_id
+       JOIN stations s ON s.id = fa.station_id
+       WHERE fa.status IN ('open', 'paused')
+         AND (b.status IN ('called', 'receiving', 'open_for_booking') OR b.scheduled_at LIKE ?)
+       ORDER BY CASE b.status WHEN 'receiving' THEN 0 WHEN 'called' THEN 1 WHEN 'open_for_booking' THEN 2 ELSE 3 END, b.scheduled_at ASC
+       LIMIT 40`,
+      `${todayPrefix}%`
+    );
+
+    res.json({ ok: true, allocations, liveBatches });
+  } catch (err) {
+    handleRouteError(res, err);
+  }
+});
+
+app.get('/api/v1/admin/reports', requireAuth, requireRoles('admin', 'support'), async (req: AuthedRequest, res: Response) => {
+  try {
+    const range = req.query.range === 'today' || req.query.range === '30d' ? req.query.range : '7d';
+    const stationId = Number(req.query.stationId || 0);
+
+    const now = new Date();
+    const daysBack = range === 'today' ? 0 : range === '30d' ? 29 : 6;
+    const fromDate = new Date(now.getTime() - daysBack * 24 * 60 * 60 * 1000);
+    const dateFrom = fromDate.toISOString().slice(0, 10);
+    const dateTo = now.toISOString().slice(0, 10);
+    const fromIso = `${dateFrom}T00:00:00.000Z`;
+
+    const stationFilterBookings = stationId > 0 ? ` AND station_id = ?` : '';
+    const stationFilterAlloc = stationId > 0 ? ` AND station_id = ?` : '';
+    const bParams: unknown[] = stationId > 0 ? [fromIso, stationId] : [fromIso];
+
+    const bookingsRows = await dbAll<{ status: string }>(
+      `SELECT status FROM bookings WHERE created_at >= ?${stationFilterBookings}`,
+      ...bParams
+    );
+
+    const statusCounts: Record<string, number> = {};
+    for (const row of bookingsRows) {
+      statusCounts[row.status] = (statusCounts[row.status] ?? 0) + 1;
+    }
+
+    const fuelingAgg = await dbGet<{ fills: number; liters: number }>(
+      `SELECT COUNT(*) as fills, COALESCE(ROUND(SUM(liters), 1), 0) as liters
+       FROM fueling_records
+       WHERE fueled_at >= ?${stationFilterBookings}`,
+      ...bParams
+    );
+
+    const complaintsAgg = await dbGet<{ cnt: number }>(
+      `SELECT COUNT(*) as cnt FROM complaints WHERE created_at >= ?${stationFilterBookings}`,
+      ...bParams
+    );
+
+    const vehicleFuelRows = await dbAll<{ vehicle_type: string | null; liters: number }>(
+      `SELECT v.type as vehicle_type, COALESCE(ROUND(SUM(fr.liters), 1), 0) as liters
+       FROM fueling_records fr
+       LEFT JOIN bookings bk ON bk.id = fr.booking_id
+       LEFT JOIN vehicles v ON v.id = bk.vehicle_id
+       WHERE fr.fueled_at >= ?${stationId > 0 ? ' AND fr.station_id = ?' : ''}
+       GROUP BY v.type`,
+      ...bParams
+    );
+
+    let actualCarLiters = 0;
+    let actualMotoLiters = 0;
+    for (const row of vehicleFuelRows) {
+      if (row.vehicle_type === 'motorcycle') {
+        actualMotoLiters += Number(row.liters || 0);
+      } else {
+        actualCarLiters += Number(row.liters || 0);
+      }
+    }
+    const totalVehicleLiters = actualCarLiters + actualMotoLiters;
+    const actualCarPercent = totalVehicleLiters > 0 ? Math.round((actualCarLiters / totalVehicleLiters) * 100) : 0;
+    const actualMotoPercent = totalVehicleLiters > 0 ? 100 - actualCarPercent : 0;
+
+    const plannedRow = await dbGet<{ avg_car: number }>(
+      `SELECT COALESCE(ROUND(AVG(car_share_percent), 0), 75) as avg_car
+       FROM fuel_allocations
+       WHERE (ends_at >= ? OR created_at >= ?)${stationFilterAlloc}`,
+      ...(stationId > 0 ? [fromIso, fromIso, stationId] : [fromIso, fromIso])
+    );
+    const plannedCarPercent = Number(plannedRow?.avg_car ?? 75);
+    const plannedMotoPercent = Math.max(0, 100 - plannedCarPercent);
+
+    const totalBookings = bookingsRows.length;
+    const statusOrder: Array<{ status: string; label: string }> = [
+      { status: 'waiting', label: 'قيد التأكيد' },
+      { status: 'called', label: 'مؤكد / تم النداء' },
+      { status: 'arrived', label: 'حاضر عند الطرمبة' },
+      { status: 'completed', label: 'مكتمل التعبئة' },
+      { status: 'no_show', label: 'لم يحضر' },
+      { status: 'cancelled', label: 'ملغي' },
+      { status: 'waitlisted', label: 'قائمة الانتظار' },
+      { status: 'expired', label: 'منتهي الصلاحية' },
+    ];
+
+    const statusBreakdown = statusOrder.map((st) => {
+      const count = statusCounts[st.status] ?? 0;
+      const percent = totalBookings > 0 ? Math.round((count / totalBookings) * 100) : 0;
+      return { status: st.status, label: st.label, count, percent };
+    });
+
+    res.json({
+      ok: true,
+      range,
+      dateFrom,
+      dateTo,
+      kpis: {
+        totalBookings,
+        completedBookings: statusCounts.completed ?? 0,
+        fuelingCount: Number(fuelingAgg?.fills ?? 0),
+        fueledLiters: Number(fuelingAgg?.liters ?? 0),
+        noShowCount: statusCounts.no_show ?? 0,
+        expiredCount: statusCounts.expired ?? 0,
+        cancelledCount: statusCounts.cancelled ?? 0,
+        complaintsCount: Number(complaintsAgg?.cnt ?? 0),
+      },
+      fairness: {
+        plannedCarPercent,
+        plannedMotoPercent,
+        actualCarLiters: Math.round(actualCarLiters * 10) / 10,
+        actualMotoLiters: Math.round(actualMotoLiters * 10) / 10,
+        actualCarPercent,
+        actualMotoPercent,
+        totalFueledLiters: Math.round(totalVehicleLiters * 10) / 10,
+      },
+      statusBreakdown,
+    });
+  } catch (err) {
+    handleRouteError(res, err);
+  }
+});
+
+app.get('/api/v1/admin/search', requireAuth, requireRoles('admin', 'support'), async (req: AuthedRequest, res: Response) => {
+  try {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    if (!q) {
+      res.json({ ok: true, bookings: [], users: [], stations: [] });
+      return;
+    }
+    const like = `%${q}%`;
+    const [bookings, users, stations] = await Promise.all([
+      dbAll(
+        `SELECT bk.id, bk.queue_number, bk.status, bk.manual_code, bk.created_at,
+                u.name as driver_name, u.phone as driver_phone,
+                v.plate_number, v.type as vehicle_type, v.fuel_type,
+                s.name as station_name, b.batch_number
+         FROM bookings bk
+         JOIN users u ON u.id = bk.user_id
+         JOIN vehicles v ON v.id = bk.vehicle_id
+         JOIN stations s ON s.id = bk.station_id
+         LEFT JOIN batches b ON b.id = bk.batch_id
+         WHERE v.plate_number LIKE ? OR u.phone LIKE ? OR bk.manual_code LIKE ? OR u.name LIKE ?
+         ORDER BY bk.id DESC LIMIT 20`,
+        like,
+        like,
+        like,
+        like
+      ),
+      dbAll(
+        `SELECT u.id, u.name, u.phone, u.role, u.status, u.last_login_at, s.name as station_name
+         FROM users u
+         LEFT JOIN station_staff ss ON ss.user_id = u.id
+         LEFT JOIN stations s ON s.id = ss.station_id
+         WHERE u.name LIKE ? OR u.phone LIKE ?
+         ORDER BY u.id DESC LIMIT 15`,
+        like,
+        like
+      ),
+      dbAll(
+        `SELECT id, code, name, governorate, city, area, status
+         FROM stations
+         WHERE name LIKE ? OR COALESCE(code, '') LIKE ? OR city LIKE ? OR governorate LIKE ?
+         ORDER BY id DESC LIMIT 15`,
+        like,
+        like,
+        like,
+        like
+      ),
+    ]);
+    res.json({ ok: true, bookings, users, stations });
+  } catch (err) {
+    handleRouteError(res, err);
+  }
+});
+
 app.get('/api/v1/admin/bookings', requireAuth, requireRoles('admin', 'support'), async (req: AuthedRequest, res: Response) => {
   try {
     const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
@@ -1556,8 +2039,10 @@ app.get('/api/v1/admin/bookings', requireAuth, requireRoles('admin', 'support'),
          JOIN vehicles v ON v.id = bk.vehicle_id
          JOIN stations s ON s.id = bk.station_id
          LEFT JOIN batches b ON b.id = bk.batch_id
-         WHERE v.plate_number LIKE ? OR u.phone LIKE ? OR bk.manual_code LIKE ?
+         WHERE v.plate_number LIKE ? OR u.phone LIKE ? OR bk.manual_code LIKE ? OR u.name LIKE ? OR s.name LIKE ?
          ORDER BY bk.id DESC LIMIT 80`,
+        like,
+        like,
         like,
         like,
         like

@@ -6,6 +6,7 @@ import 'screens/driver_home_screen.dart';
 import 'screens/station_ops_screen.dart';
 import 'screens/web_admin_redirect_screen.dart';
 import 'services/api_client.dart';
+import 'services/fcm_service.dart';
 import 'services/local_storage_service.dart';
 import 'services/sync_service.dart';
 import 'theme/dawrak_theme.dart';
@@ -13,13 +14,16 @@ import 'theme/dawrak_theme.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final storage = await LocalStorageService.init();
-  runApp(DawrakApp(storage: storage));
+  final fcm = FcmService();
+  await fcm.init();
+  runApp(DawrakApp(storage: storage, fcm: fcm));
 }
 
 class DawrakApp extends StatefulWidget {
   final LocalStorageService storage;
+  final FcmService fcm;
 
-  const DawrakApp({super.key, required this.storage});
+  const DawrakApp({super.key, required this.storage, required this.fcm});
 
   @override
   State<DawrakApp> createState() => _DawrakAppState();
@@ -44,6 +48,7 @@ class _DawrakAppState extends State<DawrakApp> {
 
   @override
   void dispose() {
+    widget.fcm.dispose();
     _syncService.dispose();
     super.dispose();
   }
@@ -59,6 +64,7 @@ class _DawrakAppState extends State<DawrakApp> {
     try {
       final freshUser = await _api.fetchMe();
       await widget.storage.saveSession(token, freshUser);
+      widget.fcm.syncToken(_api).catchError((_) {});
       if (mounted) {
         setState(() {
           _user = freshUser;
@@ -91,6 +97,7 @@ class _DawrakAppState extends State<DawrakApp> {
   }
 
   Future<void> _handleLogout() async {
+    await widget.fcm.unregisterToken(_api);
     await _api.logout();
     await widget.storage.clearSession();
     if (mounted) {
@@ -138,7 +145,10 @@ class _DawrakAppState extends State<DawrakApp> {
       return AuthScreen(
         storage: widget.storage,
         api: _api,
-        onAuthenticated: (u) => setState(() => _user = u),
+        onAuthenticated: (u) {
+          widget.fcm.syncToken(_api).catchError((_) {});
+          setState(() => _user = u);
+        },
       );
     }
 
@@ -156,6 +166,7 @@ class _DawrakAppState extends State<DawrakApp> {
         storage: widget.storage,
         api: _api,
         syncService: _syncService,
+        fcmService: widget.fcm,
         nightMode: _nightMode,
         onToggleNightMode: _toggleNightMode,
         onLogout: _handleLogout,
@@ -166,6 +177,7 @@ class _DawrakAppState extends State<DawrakApp> {
       user: user,
       storage: widget.storage,
       api: _api,
+      fcmService: widget.fcm,
       onLogout: _handleLogout,
     );
   }

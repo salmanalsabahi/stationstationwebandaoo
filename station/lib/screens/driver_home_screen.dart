@@ -5,6 +5,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:uuid/uuid.dart';
 import '../models/dawrak_models.dart';
 import '../services/api_client.dart';
+import '../services/fcm_service.dart';
 import '../services/local_storage_service.dart';
 import '../theme/dawrak_theme.dart';
 import '../widgets/server_settings_sheet.dart';
@@ -13,6 +14,7 @@ class DriverHomeScreen extends StatefulWidget {
   final AuthUser user;
   final LocalStorageService storage;
   final ApiClient api;
+  final FcmService? fcmService;
   final VoidCallback onLogout;
 
   const DriverHomeScreen({
@@ -20,6 +22,7 @@ class DriverHomeScreen extends StatefulWidget {
     required this.user,
     required this.storage,
     required this.api,
+    this.fcmService,
     required this.onLogout,
   });
 
@@ -56,6 +59,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
 
   Timer? _pollTimer;
   Timer? _tickerTimer;
+  StreamSubscription<FcmPushPayload>? _fcmSub;
 
   @override
   void initState() {
@@ -76,10 +80,20 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         setState(() {});
       }
     });
+    _fcmSub = widget.fcmService?.foregroundMessages.listen((push) {
+      if (!mounted) return;
+      HapticFeedback.heavyImpact();
+      _showMessage(
+        push.body.isNotEmpty ? '${push.title}: ${push.body}' : push.title,
+        isError: push.type.contains('emergency'),
+      );
+      _refreshAll(silent: true);
+    });
   }
 
   @override
   void dispose() {
+    _fcmSub?.cancel();
     _pollTimer?.cancel();
     _tickerTimer?.cancel();
     super.dispose();

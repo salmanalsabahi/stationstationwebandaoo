@@ -3,6 +3,7 @@ import type { DatabaseSync as SqliteDatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import mysql from 'mysql2/promise';
 import type { Pool, PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
+import { isFcmConfigured, sendFcmToTokens } from './fcm.ts';
 
 interface MysqlConfig {
   host: string;
@@ -196,6 +197,7 @@ async function initSqliteDatabase(): Promise<void> {
       status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'restricted', 'suspended')),
       restricted_until TEXT,
       no_show_count INTEGER NOT NULL DEFAULT 0,
+      last_login_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -219,10 +221,15 @@ async function initSqliteDatabase(): Promise<void> {
 
     CREATE TABLE IF NOT EXISTS stations (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
+      code TEXT,
       name TEXT NOT NULL,
+      governorate TEXT NOT NULL DEFAULT '',
       city TEXT NOT NULL,
       area TEXT NOT NULL,
       address TEXT NOT NULL,
+      phone TEXT NOT NULL DEFAULT '',
+      pumps_car INTEGER NOT NULL DEFAULT 2,
+      pumps_motorcycle INTEGER NOT NULL DEFAULT 1,
       status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'active', 'suspended')),
       approved_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -377,8 +384,33 @@ async function initSqliteDatabase(): Promise<void> {
       response_body TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    CREATE TABLE IF NOT EXISTS broadcasts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      message TEXT NOT NULL,
+      audience TEXT NOT NULL DEFAULT 'all',
+      severity TEXT NOT NULL DEFAULT 'info',
+      active INTEGER NOT NULL DEFAULT 1,
+      created_by INTEGER,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS user_device_tokens (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      token TEXT NOT NULL UNIQUE,
+      platform TEXT NOT NULL DEFAULT 'android',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
   `);
 
+  ensureSqliteColumn('users', 'last_login_at', 'TEXT');
+  ensureSqliteColumn('stations', 'code', 'TEXT');
+  ensureSqliteColumn('stations', 'governorate', "TEXT NOT NULL DEFAULT ''");
+  ensureSqliteColumn('stations', 'phone', "TEXT NOT NULL DEFAULT ''");
+  ensureSqliteColumn('stations', 'pumps_car', 'INTEGER NOT NULL DEFAULT 2');
+  ensureSqliteColumn('stations', 'pumps_motorcycle', 'INTEGER NOT NULL DEFAULT 1');
   ensureSqliteColumn('fuel_allocations', 'emergency_percent', 'REAL NOT NULL DEFAULT 5');
   ensureSqliteColumn('fuel_allocations', 'emergency_reserve_liters', 'REAL NOT NULL DEFAULT 0');
   ensureSqliteColumn('fuel_allocations', 'emergency_used_liters', 'REAL NOT NULL DEFAULT 0');
@@ -438,6 +470,7 @@ async function initMysqlDatabase(cfg: MysqlConfig): Promise<void> {
       status VARCHAR(32) NOT NULL DEFAULT 'active',
       restricted_until VARCHAR(40) NULL,
       no_show_count INT NOT NULL DEFAULT 0,
+      last_login_at VARCHAR(40) NULL,
       created_at VARCHAR(40) NOT NULL DEFAULT ''
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
@@ -463,10 +496,15 @@ async function initMysqlDatabase(cfg: MysqlConfig): Promise<void> {
 
     `CREATE TABLE IF NOT EXISTS stations (
       id INT AUTO_INCREMENT PRIMARY KEY,
+      code VARCHAR(32) NULL,
       name VARCHAR(191) NOT NULL,
+      governorate VARCHAR(120) NOT NULL DEFAULT '',
       city VARCHAR(120) NOT NULL,
       area VARCHAR(120) NOT NULL,
       address VARCHAR(255) NOT NULL,
+      phone VARCHAR(32) NOT NULL DEFAULT '',
+      pumps_car INT NOT NULL DEFAULT 2,
+      pumps_motorcycle INT NOT NULL DEFAULT 1,
       status VARCHAR(32) NOT NULL DEFAULT 'pending',
       approved_at VARCHAR(40) NULL,
       created_at VARCHAR(40) NOT NULL DEFAULT ''
@@ -659,12 +697,28 @@ async function initMysqlDatabase(cfg: MysqlConfig): Promise<void> {
       created_by INT NULL,
       created_at VARCHAR(40) NOT NULL DEFAULT ''
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+    `CREATE TABLE IF NOT EXISTS user_device_tokens (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      user_id INT NOT NULL,
+      token VARCHAR(300) NOT NULL UNIQUE,
+      platform VARCHAR(32) NOT NULL DEFAULT 'android',
+      updated_at VARCHAR(40) NOT NULL DEFAULT '',
+      INDEX idx_device_tokens_user (user_id),
+      CONSTRAINT fk_device_token_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
   ];
 
   for (const ddl of ddlStatements) {
     await mysqlPool.query(ddl);
   }
 
+  await ensureMysqlColumn('users', 'last_login_at', 'VARCHAR(40) NULL');
+  await ensureMysqlColumn('stations', 'code', 'VARCHAR(32) NULL');
+  await ensureMysqlColumn('stations', 'governorate', "VARCHAR(120) NOT NULL DEFAULT ''");
+  await ensureMysqlColumn('stations', 'phone', "VARCHAR(32) NOT NULL DEFAULT ''");
+  await ensureMysqlColumn('stations', 'pumps_car', 'INT NOT NULL DEFAULT 2');
+  await ensureMysqlColumn('stations', 'pumps_motorcycle', 'INT NOT NULL DEFAULT 1');
   await ensureMysqlColumn('fuel_allocations', 'emergency_percent', 'DOUBLE NOT NULL DEFAULT 5');
   await ensureMysqlColumn('fuel_allocations', 'emergency_reserve_liters', 'DOUBLE NOT NULL DEFAULT 0');
   await ensureMysqlColumn('fuel_allocations', 'emergency_used_liters', 'DOUBLE NOT NULL DEFAULT 0');
@@ -715,12 +769,18 @@ async function seedDefaultStations(): Promise<void> {
   if (!countRow || Number(countRow.cnt) === 0) {
     const nowIso = new Date().toISOString();
     const insertSql = `
-      INSERT INTO stations (name, city, area, address, status, approved_at, created_at)
-      VALUES (?, ?, ?, ?, 'active', ?, ?)
+      INSERT INTO stations (code, name, governorate, city, area, address, phone, pumps_car, pumps_motorcycle, status, approved_at, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
     `;
-    await dbRun(insertSql, 'محطة الحصبة النموذجية', 'صنعاء', 'الحصبة', 'شارع التلفزيون - جوار جولة الحصبة', nowIso, nowIso);
-    await dbRun(insertSql, 'محطة المنصورة المركزية', 'عدن', 'المنصورة', 'الشارع الرئيسي - جولة كالتكس', nowIso, nowIso);
-    await dbRun(insertSql, 'محطة جمال للوقود', 'تعز', 'المدينة', 'شارع جمال - تقاطع التحرير', nowIso, nowIso);
+    await dbRun(insertSql, 'ST-01', 'محطة الحصبة النموذجية', 'أمانة العاصمة', 'صنعاء', 'الحصبة', 'شارع التلفزيون - جوار جولة الحصبة', '770100101', 3, 1, nowIso, nowIso);
+    await dbRun(insertSql, 'ST-02', 'محطة المنصورة المركزية', 'عدن', 'عدن', 'المنصورة', 'الشارع الرئيسي - جولة كالتكس', '770100102', 4, 2, nowIso, nowIso);
+    await dbRun(insertSql, 'ST-03', 'محطة جمال للوقود', 'تعز', 'تعز', 'المدينة', 'شارع جمال - تقاطع التحرير', '770100103', 2, 1, nowIso, nowIso);
+  } else {
+    // Backfill station codes for pre-existing stations missing a code
+    const missingCode = await dbAll<{ id: number }>(`SELECT id FROM stations WHERE code IS NULL OR code = ''`);
+    for (const s of missingCode) {
+      await dbRun(`UPDATE stations SET code = ? WHERE id = ?`, `ST-${String(s.id).padStart(2, '0')}`, s.id);
+    }
   }
 }
 
@@ -771,4 +831,32 @@ export async function createNotification(params: {
     params.relatedBookingId ?? null,
     new Date().toISOString()
   );
+
+  if (isFcmConfigured()) {
+    void (async () => {
+      try {
+        const rows = await dbAll<{ token: string }>(
+          `SELECT token FROM user_device_tokens WHERE user_id = ?`,
+          params.userId
+        );
+        const tokens = rows.map((r) => r.token).filter(Boolean);
+        if (tokens.length === 0) return;
+
+        await sendFcmToTokens({
+          tokens,
+          title: params.title,
+          body: params.body,
+          data: {
+            type: params.type,
+            bookingId: params.relatedBookingId ? String(params.relatedBookingId) : '',
+          },
+          onDeadToken: async (deadToken) => {
+            await dbRun(`DELETE FROM user_device_tokens WHERE token = ?`, deadToken);
+          },
+        });
+      } catch {
+        // Non-blocking push notification dispatch
+      }
+    })();
+  }
 }

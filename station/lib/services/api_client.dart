@@ -271,6 +271,21 @@ class ApiClient {
         .toList();
   }
 
+  Future<void> registerDeviceToken(String token, {String platform = 'android'}) async {
+    await _request('POST', '/api/v1/notifications/device-token', body: {
+      'token': token,
+      'platform': platform,
+    });
+  }
+
+  Future<void> unregisterDeviceToken(String token) async {
+    try {
+      await _request('DELETE', '/api/v1/notifications/device-token', body: {'token': token});
+    } catch (_) {
+      // Ignore unregister failure on logout or offline
+    }
+  }
+
   Future<List<ComplaintItem>> fetchComplaints() async {
     final res = await _request('GET', '/api/v1/complaints');
     return (res['complaints'] as List<dynamic>? ?? [])

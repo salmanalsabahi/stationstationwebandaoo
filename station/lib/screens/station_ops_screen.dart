@@ -5,6 +5,7 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'package:uuid/uuid.dart';
 import '../models/dawrak_models.dart';
 import '../services/api_client.dart';
+import '../services/fcm_service.dart';
 import '../services/local_storage_service.dart';
 import '../services/sync_service.dart';
 import '../theme/dawrak_theme.dart';
@@ -16,6 +17,7 @@ class StationOpsScreen extends StatefulWidget {
   final LocalStorageService storage;
   final ApiClient api;
   final SyncService syncService;
+  final FcmService? fcmService;
   final bool nightMode;
   final VoidCallback onToggleNightMode;
   final VoidCallback onLogout;
@@ -26,6 +28,7 @@ class StationOpsScreen extends StatefulWidget {
     required this.storage,
     required this.api,
     required this.syncService,
+    this.fcmService,
     required this.nightMode,
     required this.onToggleNightMode,
     required this.onLogout,
@@ -56,6 +59,7 @@ class _StationOpsScreenState extends State<StationOpsScreen> {
 
   Timer? _pollTimer;
   Timer? _tickerTimer;
+  StreamSubscription<FcmPushPayload>? _fcmSub;
 
   @override
   void initState() {
@@ -74,10 +78,20 @@ class _StationOpsScreenState extends State<StationOpsScreen> {
         setState(() {});
       }
     });
+    _fcmSub = widget.fcmService?.foregroundMessages.listen((push) {
+      if (!mounted) return;
+      HapticFeedback.heavyImpact();
+      _showSnack(
+        push.body.isNotEmpty ? '${push.title}: ${push.body}' : push.title,
+        isError: push.type.contains('emergency'),
+      );
+      _refreshOverview(silent: true);
+    });
   }
 
   @override
   void dispose() {
+    _fcmSub?.cancel();
     _pollTimer?.cancel();
     _tickerTimer?.cancel();
     widget.syncService.removeListener(_onSyncChanged);

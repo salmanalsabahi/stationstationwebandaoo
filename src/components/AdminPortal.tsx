@@ -2,28 +2,39 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  ArrowRight,
   ArrowUpRight,
+  BarChart3,
   Building2,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardList,
   Clock,
   Download,
   FileSearch,
   Flame,
   Fuel,
+  Home,
+  Layers,
   Megaphone,
   MessageSquareWarning,
+  Pause,
+  Play,
+  Plus,
   Printer,
   RefreshCw,
-  Search,
   Send,
   Settings,
   ShieldAlert,
   ShieldCheck,
+  ShieldOff,
+  Trash2,
+  UserPlus,
   Users,
 } from 'lucide-react';
 import { apiRequest, ApiError } from '../api';
-import type { AuthUser, Complaint } from '../types';
+import type { AllocationPreview, AuthUser, Complaint } from '../types';
 import { StationOpsPortal } from './StationOpsPortal';
 import { WorkspaceShell, type SidebarNavItem } from './WorkspaceShell';
 
@@ -36,14 +47,17 @@ interface AdminPortalProps {
 
 type AdminTab =
   | 'overview'
-  | 'broadcasts'
-  | 'stations_users'
   | 'station_ops'
+  | 'allocations'
   | 'bookings'
+  | 'stations'
+  | 'users'
+  | 'reports'
   | 'complaints'
+  | 'broadcasts'
+  | 'audit'
   | 'stress_test'
-  | 'settings'
-  | 'audit';
+  | 'settings';
 
 interface StressTestReport {
   passed: boolean;
@@ -62,12 +76,20 @@ interface StressTestReport {
 
 interface AdminStation {
   id: number;
+  code: string | null;
   name: string;
+  governorate: string;
   city: string;
   area: string;
   address: string;
+  phone: string;
+  pumps_car: number;
+  pumps_motorcycle: number;
   status: 'pending' | 'active' | 'suspended';
   approved_at: string | null;
+  staff_count?: number;
+  open_allocs_count?: number;
+  today_bookings_count?: number;
 }
 
 interface AdminUserRow {
@@ -77,6 +99,8 @@ interface AdminUserRow {
   role: string;
   status: string;
   no_show_count: number;
+  last_login_at: string | null;
+  created_at: string;
   station_id: number | null;
   station_name: string | null;
 }
@@ -89,6 +113,73 @@ interface AdminVehicleRow {
   priority_flag: number;
   owner_name: string;
   owner_phone: string;
+}
+
+interface AdminAllocationRow {
+  id: number;
+  station_id: number;
+  station_name: string;
+  station_code: string | null;
+  station_city: string;
+  fuel_type: 'petrol' | 'diesel';
+  total_liters: number;
+  remaining_liters: number;
+  starts_at: string;
+  ends_at: string;
+  status: 'draft' | 'open' | 'closed' | 'paused' | 'emergency_stopped';
+  car_share_percent: number;
+  max_liters_car: number;
+  max_liters_motorcycle: number;
+  pumps_car: number;
+  pumps_motorcycle: number;
+  batches_count: number;
+  active_bookings_count: number;
+}
+
+interface LiveBatchRow {
+  id: number;
+  allocation_id: number;
+  station_id: number;
+  station_name: string;
+  station_code: string | null;
+  fuel_type: 'petrol' | 'diesel';
+  vehicle_type: 'car' | 'motorcycle';
+  batch_number: number;
+  scheduled_at: string;
+  capacity: number;
+  booked_count: number;
+  status: string;
+}
+
+interface ReportsData {
+  range: 'today' | '7d' | '30d';
+  dateFrom: string;
+  dateTo: string;
+  kpis: {
+    totalBookings: number;
+    completedBookings: number;
+    fuelingCount: number;
+    fueledLiters: number;
+    noShowCount: number;
+    expiredCount: number;
+    cancelledCount: number;
+    complaintsCount: number;
+  };
+  fairness: {
+    plannedCarPercent: number;
+    plannedMotoPercent: number;
+    actualCarLiters: number;
+    actualMotoLiters: number;
+    actualCarPercent: number;
+    actualMotoPercent: number;
+    totalFueledLiters: number;
+  };
+  statusBreakdown: Array<{
+    status: string;
+    label: string;
+    count: number;
+    percent: number;
+  }>;
 }
 
 interface SettingRow {
@@ -124,7 +215,7 @@ interface AnomalyItem {
   level: 'high' | 'medium';
   title: string;
   detail: string;
-  targetTab: AdminTab;
+  targetTab: string;
 }
 
 interface BroadcastRow {
@@ -138,22 +229,51 @@ interface BroadcastRow {
   creator_name: string | null;
 }
 
+interface GlobalSearchResult {
+  query: string;
+  bookings: Array<Record<string, unknown>>;
+  users: AdminUserRow[];
+  stations: AdminStation[];
+}
+
 const ROLE_AR: Record<string, string> = {
-  admin: 'إدارة شركة النفط',
+  admin: 'إدارة النظام',
   support: 'دعم ومراجع شكاوى',
   station_manager: 'مدير محطة',
   station_staff: 'موظف محطة',
-  driver: 'سائق / عميل',
+  driver: 'سائق',
+};
+
+const USER_STATUS_AR: Record<string, { label: string; cls: string }> = {
+  active: { label: 'نشط', cls: 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300' },
+  restricted: { label: 'مقيّد مؤقتاً', cls: 'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300' },
+  suspended: { label: 'موقوف', cls: 'bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300' },
+};
+
+const STATION_STATUS_AR: Record<string, { label: string; cls: string }> = {
+  active: { label: 'نشطة', cls: 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300' },
+  pending: { label: 'مسودة', cls: 'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300' },
+  suspended: { label: 'موقوفة', cls: 'bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300' },
+};
+
+const ALLOC_STATUS_AR: Record<string, { label: string; cls: string }> = {
+  open: { label: 'مفتوحة', cls: 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300' },
+  paused: { label: 'متوقفة مؤقتاً', cls: 'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300' },
+  emergency_stopped: { label: 'إيقاف طارئ', cls: 'bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300' },
+  closed: { label: 'مغلقة', cls: 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300' },
+  draft: { label: 'مسودة', cls: 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300' },
 };
 
 const BOOKING_STATUS_AR: Record<string, { label: string; cls: string }> = {
+  waiting: { label: 'قيد التأكيد', cls: 'text-slate-700 dark:text-slate-200' },
   booked: { label: 'محجوز', cls: 'text-slate-700 dark:text-slate-200' },
   called: { label: 'تم النداء', cls: 'text-amber-700 dark:text-amber-300' },
   arrived: { label: 'تم التحقق', cls: 'text-sky-700 dark:text-sky-300' },
   completed: { label: 'مكتمل', cls: 'text-emerald-700 dark:text-emerald-400' },
-  no_show: { label: 'تغيب', cls: 'text-red-700 dark:text-red-400' },
+  no_show: { label: 'لم يحضر', cls: 'text-red-700 dark:text-red-400' },
   cancelled: { label: 'ملغي', cls: 'text-slate-500 dark:text-slate-400' },
   waitlisted: { label: 'قائمة انتظار', cls: 'text-amber-700 dark:text-amber-400' },
+  expired: { label: 'منتهي', cls: 'text-slate-400 dark:text-slate-500' },
 };
 
 const AUDIENCE_AR: Record<string, string> = {
@@ -162,50 +282,33 @@ const AUDIENCE_AR: Record<string, string> = {
   stations: 'موظفو ومديرو المحطات فقط',
 };
 
-const TAB_TITLES: Record<AdminTab, { title: string; desc: string }> = {
-  overview: {
-    title: 'مركز القيادة والمطابقة اليومية',
-    desc: 'مراقبة الصرف بالساعة، توازن الحصص بين البترول والديزل، ورصد التجاوزات والأعطال لحظياً.',
-  },
-  broadcasts: {
-    title: 'التعميمات الرسمية ورادار التنبيهات',
-    desc: 'إرسال توجيهات فورية تظهر مباشرة في تطبيق السائقين والمحطات ومتابعة الإنذارات التشغيلية.',
-  },
-  stations_users: {
-    title: 'شبكة المحطات والصلاحيات',
-    desc: 'اعتماد المحطات، تأسيس حسابات المديرين والموظفين، ومنح صفة أولوية الطوارئ (5%).',
-  },
-  station_ops: {
-    title: 'الإشراف التشغيلي المباشر لمحطة',
-    desc: 'معاينة وتشغيل حصة ودفعات أي محطة مباشرة عند الطوارئ أو التدخل الميداني.',
-  },
-  bookings: {
-    title: 'سجل الحجوزات والتتبع الشامل',
-    desc: 'بحث فوري برقم اللوحة أو الهاتف أو رمز التذكرة مع تصفية حسب مرحلة الدور.',
-  },
-  complaints: {
-    title: 'مركز الشكاوى وجودة الخدمة',
-    desc: 'مراجعة بلاغات السائقين والرد الرسمي عليها وتصدير تقارير الأداء.',
-  },
-  stress_test: {
-    title: 'مختبر الموثوقية والتزامن',
-    desc: 'اختبار عملي لثبات القفل الذري عند 100 طلب متزامن ومنع التكرار وازدواج التذاكر.',
-  },
-  settings: {
-    title: 'قواعد العمل والتشغيل العامة',
-    desc: 'ضبط سقوف التعبئة ومهل الوصول وساعات المنع ونسبة احتياطي الطوارئ على مستوى الشبكة.',
-  },
-  audit: {
-    title: 'سجل التدقيق غير القابل للتعديل',
-    desc: 'توثيق زمني كامل لكل القرارات التشغيلية وتعديلات الحصص والتعبئة الاستثنائية.',
-  },
-};
+function formatDateTimeShort(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function defaultWindowInputs() {
+  const now = new Date();
+  const end = new Date(now.getTime() + 4 * 60 * 60 * 1000);
+  const toLocal = (d: Date) => {
+    const off = d.getTimezoneOffset() * 60000;
+    return new Date(d.getTime() - off).toISOString().slice(0, 16);
+  };
+  return { start: toLocal(now), end: toLocal(end) };
+}
 
 export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: AdminPortalProps) {
   const isAdmin = user.role === 'admin';
   const [tab, setTab] = useState<AdminTab>(isAdmin ? 'overview' : 'complaints');
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+
+  // Global top search
+  const [globalQuery, setGlobalQuery] = useState('');
+  const [globalSearchRes, setGlobalSearchRes] = useState<GlobalSearchResult | null>(null);
 
   // Overview state
   const [overview, setOverview] = useState<{
@@ -257,25 +360,80 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
   const [stressLoading, setStressLoading] = useState(false);
   const [stressReport, setStressReport] = useState<StressTestReport | null>(null);
 
-  // Stations & Users state
+  // Stations state + Create Station Mode
   const [stations, setStations] = useState<AdminStation[]>([]);
-  const [usersList, setUsersList] = useState<AdminUserRow[]>([]);
-  const [vehiclesList, setVehiclesList] = useState<AdminVehicleRow[]>([]);
-  const [selectedOpsStationId, setSelectedOpsStationId] = useState<number>(1);
-  const [userSearch, setUserSearch] = useState('');
-  const [roleFilter, setRoleFilter] = useState<string>('all');
+  const [stationCreateMode, setStationCreateMode] = useState(false);
+  const [stationSearchInput, setStationSearchInput] = useState('');
+  const [stationStatusFilter, setStationStatusFilter] = useState<'all' | 'active' | 'pending' | 'suspended'>('all');
+  const [appliedStationSearch, setAppliedStationSearch] = useState('');
+  const [appliedStationStatus, setAppliedStationStatus] = useState<'all' | 'active' | 'pending' | 'suspended'>('all');
+  const [confirmDeleteStationId, setConfirmDeleteStationId] = useState<number | null>(null);
 
-  // Forms
+  // Create station form (matching image_85b136b4.png)
   const [stName, setStName] = useState('');
+  const [stCode, setStCode] = useState('');
+  const [stStatus, setStStatus] = useState<'pending' | 'active' | 'suspended'>('active');
+  const [stPhone, setStPhone] = useState('');
+  const [stGovernorate, setStGovernorate] = useState('');
   const [stCity, setStCity] = useState('');
   const [stArea, setStArea] = useState('');
   const [stAddress, setStAddress] = useState('');
+  const [stPumpsCar, setStPumpsCar] = useState(2);
+  const [stPumpsMoto, setStPumpsMoto] = useState(1);
 
+  // Users & Roles state (matching image_57a2b5ed.png)
+  const [usersList, setUsersList] = useState<AdminUserRow[]>([]);
+  const [activeAdminCount, setActiveAdminCount] = useState<number>(1);
+  const [vehiclesList, setVehiclesList] = useState<AdminVehicleRow[]>([]);
+  const [createUserExpanded, setCreateUserExpanded] = useState(false);
+  const [userSearchInput, setUserSearchInput] = useState('');
+  const [userRoleInput, setUserRoleInput] = useState('all');
+  const [userStatusInput, setUserStatusInput] = useState('all');
+  const [appliedUserSearch, setAppliedUserSearch] = useState('');
+  const [appliedUserRole, setAppliedUserRole] = useState('all');
+  const [appliedUserStatus, setAppliedUserStatus] = useState('all');
+  const [userDrafts, setUserDrafts] = useState<Record<number, { role: string; status: string; stationId: string }>>({});
+  const [savingUserId, setSavingUserId] = useState<number | null>(null);
+
+  // Create user form
   const [uName, setUName] = useState('');
   const [uPhone, setUPhone] = useState('');
   const [uPass, setUPass] = useState('');
   const [uRole, setURole] = useState<'station_manager' | 'station_staff' | 'support' | 'driver' | 'admin'>('station_manager');
   const [uStationId, setUStationId] = useState<string>('');
+
+  // Station Ops override
+  const [selectedOpsStationId, setSelectedOpsStationId] = useState<number>(1);
+
+  // Allocations & Batches state (matching image_eb5a7b13.png)
+  const [allocationsList, setAllocationsList] = useState<AdminAllocationRow[]>([]);
+  const [liveBatches, setLiveBatches] = useState<LiveBatchRow[]>([]);
+  const [allocCreateOpen, setAllocCreateOpen] = useState(false);
+  const [allocSearchInput, setAllocSearchInput] = useState('');
+  const [allocStationInput, setAllocStationInput] = useState('0');
+  const [allocFuelInput, setAllocFuelInput] = useState('all');
+  const [allocStatusInput, setAllocStatusInput] = useState('all');
+  const [appliedAllocFilter, setAppliedAllocFilter] = useState({ q: '', stationId: '0', fuelType: 'all', status: 'all' });
+
+  // Create Allocation form
+  const winDefaults = useMemo(() => defaultWindowInputs(), []);
+  const [newAllocStationId, setNewAllocStationId] = useState('');
+  const [newAllocFuel, setNewAllocFuel] = useState<'petrol' | 'diesel'>('petrol');
+  const [newAllocLiters, setNewAllocLiters] = useState(12000);
+  const [newAllocCarShare, setNewAllocCarShare] = useState(75);
+  const [newAllocMaxCar, setNewAllocMaxCar] = useState(40);
+  const [newAllocMaxMoto, setNewAllocMaxMoto] = useState(12);
+  const [newAllocPumpsCar, setNewAllocPumpsCar] = useState(2);
+  const [newAllocPumpsMoto, setNewAllocPumpsMoto] = useState(1);
+  const [newAllocStartsAt, setNewAllocStartsAt] = useState(winDefaults.start);
+  const [newAllocEndsAt, setNewAllocEndsAt] = useState(winDefaults.end);
+  const [newAllocPreview, setNewAllocPreview] = useState<AllocationPreview | null>(null);
+
+  // Reports & Fairness state (matching image_bc6c1cf6.png)
+  const [reportRangeInput, setReportRangeInput] = useState<'today' | '7d' | '30d'>('7d');
+  const [reportStationInput, setReportStationInput] = useState('0');
+  const [reportData, setReportData] = useState<ReportsData | null>(null);
+  const [reportLoading, setReportLoading] = useState(false);
 
   // Broadcast form
   const [bcTitle, setBcTitle] = useState('');
@@ -299,6 +457,28 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
   const [auditLogs, setAuditLogs] = useState<AuditLogRow[]>([]);
   const [auditSearch, setAuditSearch] = useState('');
 
+  const loadReports = useCallback(async (range: 'today' | '7d' | '30d', stationId: string) => {
+    setReportLoading(true);
+    try {
+      const res = await apiRequest<ReportsData & { ok: true }>(
+        `/api/v1/admin/reports?range=${encodeURIComponent(range)}&stationId=${encodeURIComponent(stationId)}`
+      );
+      setReportData(res);
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof ApiError ? err.message : 'تعذر تحميل التقرير.' });
+    } finally {
+      setReportLoading(false);
+    }
+  }, []);
+
+  const loadAllocations = useCallback(async (flt: typeof appliedAllocFilter) => {
+    const res = await apiRequest<{ ok: true; allocations: AdminAllocationRow[]; liveBatches: LiveBatchRow[] }>(
+      `/api/v1/admin/allocations?q=${encodeURIComponent(flt.q)}&stationId=${encodeURIComponent(flt.stationId)}&fuelType=${encodeURIComponent(flt.fuelType)}&status=${encodeURIComponent(flt.status)}`
+    );
+    setAllocationsList(res.allocations);
+    setLiveBatches(res.liveBatches);
+  }, []);
+
   const loadTabData = useCallback(async () => {
     setRefreshing(true);
     try {
@@ -309,16 +489,42 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
       ]);
       setOverview(ovRes);
       setStations(stRes.stations);
-      if (stRes.stations.length > 0 && !uStationId) {
-        setUStationId(String(stRes.stations[0].id));
-        setSelectedOpsStationId(stRes.stations[0].id);
+      if (stRes.stations.length > 0) {
+        if (!uStationId) setUStationId(String(stRes.stations[0].id));
+        if (!newAllocStationId) {
+          setNewAllocStationId(String(stRes.stations[0].id));
+          setNewAllocPumpsCar(stRes.stations[0].pumps_car || 2);
+          setNewAllocPumpsMoto(stRes.stations[0].pumps_motorcycle || 1);
+        }
+        setSelectedOpsStationId((prev) =>
+          stRes.stations.some((s) => s.id === prev) ? prev : stRes.stations[0].id
+        );
       }
       setComplaints(cpRes.complaints);
 
-      if (tab === 'stations_users') {
-        const uRes = await apiRequest<{ ok: true; users: AdminUserRow[]; vehicles: AdminVehicleRow[] }>('/api/v1/admin/users');
+      if (tab === 'users') {
+        const uRes = await apiRequest<{
+          ok: true;
+          users: AdminUserRow[];
+          activeAdminCount: number;
+          vehicles: AdminVehicleRow[];
+        }>('/api/v1/admin/users');
         setUsersList(uRes.users);
+        setActiveAdminCount(uRes.activeAdminCount);
         setVehiclesList(uRes.vehicles);
+        const drafts: Record<number, { role: string; status: string; stationId: string }> = {};
+        for (const u of uRes.users) {
+          drafts[u.id] = {
+            role: u.role,
+            status: u.status,
+            stationId: u.station_id ? String(u.station_id) : stRes.stations[0] ? String(stRes.stations[0].id) : '',
+          };
+        }
+        setUserDrafts(drafts);
+      } else if (tab === 'allocations') {
+        await loadAllocations(appliedAllocFilter);
+      } else if (tab === 'reports') {
+        await loadReports(reportRangeInput, reportStationInput);
       } else if (tab === 'bookings') {
         const bRes = await apiRequest<{ ok: true; bookings: Array<Record<string, unknown>> }>(
           `/api/v1/admin/bookings?q=${encodeURIComponent(searchQuery)}`
@@ -336,20 +542,49 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
     } finally {
       setRefreshing(false);
     }
-  }, [tab, searchQuery, isAdmin, uStationId]);
+  }, [
+    tab,
+    searchQuery,
+    isAdmin,
+    uStationId,
+    newAllocStationId,
+    appliedAllocFilter,
+    loadAllocations,
+    loadReports,
+    reportRangeInput,
+    reportStationInput,
+  ]);
 
   useEffect(() => {
     loadTabData();
   }, [loadTabData]);
 
-  // Automatic 30-second live telemetry polling on Overview / Broadcasts
   useEffect(() => {
-    if (tab !== 'overview' && tab !== 'broadcasts') return;
+    if (tab !== 'overview' && tab !== 'allocations' && tab !== 'broadcasts') return;
     const timer = window.setInterval(() => {
       loadTabData();
     }, 30000);
     return () => window.clearInterval(timer);
   }, [tab, loadTabData]);
+
+  const handleGlobalSearchSubmit = async (query: string) => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setGlobalSearchRes(null);
+      return;
+    }
+    setMsg(null);
+    try {
+      const res = await apiRequest<{ ok: true; bookings: Array<Record<string, unknown>>; users: AdminUserRow[]; stations: AdminStation[] }>(
+        `/api/v1/admin/search?q=${encodeURIComponent(trimmed)}`
+      );
+      setGlobalSearchRes({ query: trimmed, bookings: res.bookings, users: res.users, stations: res.stations });
+      setSearchQuery(trimmed);
+      setTab('bookings');
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof ApiError ? err.message : 'تعذر تنفيذ البحث العام.' });
+    }
+  };
 
   const handleRunScheduler = async () => {
     setMsg(null);
@@ -374,22 +609,60 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
     try {
       await apiRequest('/api/v1/admin/stations', {
         method: 'POST',
-        body: { name: stName, city: stCity, area: stArea, address: stAddress },
+        body: {
+          name: stName,
+          code: stCode,
+          status: stStatus,
+          phone: stPhone,
+          governorate: stGovernorate,
+          city: stCity || stGovernorate,
+          area: stArea,
+          address: stAddress,
+          pumpsCar: stPumpsCar,
+          pumpsMotorcycle: stPumpsMoto,
+        },
       });
       setStName('');
+      setStCode('');
+      setStStatus('active');
+      setStPhone('');
+      setStGovernorate('');
       setStCity('');
       setStArea('');
       setStAddress('');
-      setMsg({ type: 'ok', text: 'تمت إضافة واعتماد المحطة بنجاح.' });
+      setStPumpsCar(2);
+      setStPumpsMoto(1);
+      setStationCreateMode(false);
+      setMsg({ type: 'ok', text: 'تم حفظ بيانات المحطة واعتمادها في النظام بنجاح.' });
       await loadTabData();
     } catch (err) {
       setMsg({ type: 'err', text: err instanceof ApiError ? err.message : 'تعذر إضافة المحطة.' });
     }
   };
 
-  const handleToggleStation = async (id: number, status: 'active' | 'suspended') => {
-    await apiRequest(`/api/v1/admin/stations/${id}/status`, { method: 'PATCH', body: { status } });
-    await loadTabData();
+  const handleToggleStation = async (id: number, status: 'active' | 'suspended' | 'pending') => {
+    setMsg(null);
+    try {
+      await apiRequest(`/api/v1/admin/stations/${id}/status`, { method: 'PATCH', body: { status } });
+      setMsg({ type: 'ok', text: 'تم تحديث حالة المحطة.' });
+      await loadTabData();
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof ApiError ? err.message : 'تعذر تحديث حالة المحطة.' });
+    }
+  };
+
+  const handleDeleteStation = async (id: number) => {
+    setMsg(null);
+    try {
+      const res = await apiRequest<{ ok: true; message: string }>(`/api/v1/admin/stations/${id}`, {
+        method: 'DELETE',
+      });
+      setConfirmDeleteStationId(null);
+      setMsg({ type: 'ok', text: res.message });
+      await loadTabData();
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof ApiError ? err.message : 'تعذر حذف المحطة.' });
+    }
   };
 
   const handleCreateUser = async (e: React.FormEvent) => {
@@ -409,6 +682,7 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
       setUName('');
       setUPhone('');
       setUPass('');
+      setCreateUserExpanded(false);
       setMsg({ type: 'ok', text: 'تم إنشاء الحساب وربطه بنجاح.' });
       await loadTabData();
     } catch (err) {
@@ -416,12 +690,29 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
     }
   };
 
-  const handleToggleUserStatus = async (id: number, status: 'active' | 'suspended') => {
+  const handleSaveUserRow = async (targetUser: AdminUserRow) => {
+    const draft = userDrafts[targetUser.id];
+    if (!draft) return;
+    setMsg(null);
+    setSavingUserId(targetUser.id);
     try {
-      await apiRequest(`/api/v1/admin/users/${id}/status`, { method: 'PATCH', body: { status } });
+      const res = await apiRequest<{ ok: true; message?: string }>(`/api/v1/admin/users/${targetUser.id}`, {
+        method: 'PATCH',
+        body: {
+          role: draft.role,
+          status: draft.status,
+          stationId:
+            draft.role === 'station_manager' || draft.role === 'station_staff'
+              ? Number(draft.stationId || stations[0]?.id || 0)
+              : undefined,
+        },
+      });
+      setMsg({ type: 'ok', text: res.message || `تم حفظ تحديثات حساب ${targetUser.name}.` });
       await loadTabData();
     } catch (err) {
-      setMsg({ type: 'err', text: err instanceof ApiError ? err.message : 'تعذر تحديث الحساب.' });
+      setMsg({ type: 'err', text: err instanceof ApiError ? err.message : 'تعذر حفظ تعديلات المستخدم.' });
+    } finally {
+      setSavingUserId(null);
     }
   };
 
@@ -431,6 +722,71 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
       body: { priorityFlag: currentFlag === 0 },
     });
     await loadTabData();
+  };
+
+  const handlePreviewNewAllocation = async () => {
+    setMsg(null);
+    try {
+      const res = await apiRequest<{ ok: true; plan: AllocationPreview }>('/api/v1/station/allocations/preview', {
+        method: 'POST',
+        body: {
+          fuelType: newAllocFuel,
+          totalLiters: newAllocLiters,
+          carSharePercent: newAllocCarShare,
+          maxLitersCar: newAllocMaxCar,
+          maxLitersMotorcycle: newAllocMaxMoto,
+          pumpsCar: newAllocPumpsCar,
+          pumpsMotorcycle: newAllocPumpsMoto,
+          startsAt: new Date(newAllocStartsAt).toISOString(),
+          endsAt: new Date(newAllocEndsAt).toISOString(),
+        },
+      });
+      setNewAllocPreview(res.plan);
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof ApiError ? err.message : 'تعذر احتساب معاينة الدفعات.' });
+    }
+  };
+
+  const handleCreateCentralAllocation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMsg(null);
+    try {
+      const res = await apiRequest<{ ok: true; message?: string }>('/api/v1/station/allocations', {
+        method: 'POST',
+        body: {
+          stationId: Number(newAllocStationId),
+          fuelType: newAllocFuel,
+          totalLiters: newAllocLiters,
+          carSharePercent: newAllocCarShare,
+          maxLitersCar: newAllocMaxCar,
+          maxLitersMotorcycle: newAllocMaxMoto,
+          pumpsCar: newAllocPumpsCar,
+          pumpsMotorcycle: newAllocPumpsMoto,
+          startsAt: new Date(newAllocStartsAt).toISOString(),
+          endsAt: new Date(newAllocEndsAt).toISOString(),
+        },
+      });
+      setAllocCreateOpen(false);
+      setNewAllocPreview(null);
+      setMsg({ type: 'ok', text: res.message || 'تم فتح الحصة وتوليد الدفعات بنجاح.' });
+      await loadTabData();
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof ApiError ? err.message : 'تعذر إنشاء الحصة.' });
+    }
+  };
+
+  const handleAllocationAction = async (id: number, action: 'pause' | 'resume' | 'emergency-stop' | 'close') => {
+    setMsg(null);
+    try {
+      await apiRequest(`/api/v1/station/allocations/${id}/${action}`, {
+        method: 'POST',
+        body: { reason: `إجراء إداري مركزي (${action})` },
+      });
+      setMsg({ type: 'ok', text: 'تم تحديث حالة الحصة بنجاح.' });
+      await loadTabData();
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof ApiError ? err.message : 'تعذر تنفيذ الإجراء.' });
+    }
   };
 
   const handlePublishBroadcast = async (e: React.FormEvent) => {
@@ -534,94 +890,81 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
   const openComplaintsCount = overview?.counts.openComplaints ?? 0;
 
   const navItems: SidebarNavItem[] = useMemo(() => {
-    const items: SidebarNavItem[] = [
+    const items: SidebarNavItem[] = [];
+    if (isAdmin) {
+      items.push(
+        { id: 'overview', label: 'مركز القيادة', icon: <Home className="h-4 w-4" />, group: 'التشغيل الآن' },
+        { id: 'station_ops', label: 'إدارة وتشغيل محطة', icon: <ShieldCheck className="h-4 w-4" />, group: 'التشغيل الآن' },
+        { id: 'allocations', label: 'الحصص والدفعات', icon: <Layers className="h-4 w-4" />, group: 'التشغيل الآن' },
+        { id: 'bookings', label: 'الحجوزات والبحث', icon: <FileSearch className="h-4 w-4" />, group: 'التشغيل الآن' },
+        {
+          id: 'stations',
+          label: 'المحطات والموظفون',
+          icon: <Building2 className="h-4 w-4" />,
+          badge: stations.length > 0 ? stations.length : undefined,
+          group: 'المحطات والأشخاص',
+        },
+        { id: 'users', label: 'المستخدمون والصلاحيات', icon: <Users className="h-4 w-4" />, group: 'المحطات والأشخاص' }
+      );
+    } else {
+      items.push({
+        id: 'bookings',
+        label: 'الحجوزات والبحث',
+        icon: <FileSearch className="h-4 w-4" />,
+        group: 'التشغيل الآن',
+      });
+    }
+
+    items.push(
+      { id: 'reports', label: 'التقارير والمؤشرات', icon: <BarChart3 className="h-4 w-4" />, group: 'الرقابة والتقارير' },
       {
-        id: 'overview',
-        label: 'التقارير والمطابقة',
-        icon: <Activity className="h-4 w-4" />,
-        group: 'القيادة والرقابة',
+        id: 'complaints',
+        label: 'الشكاوى والاستثناءات',
+        icon: <MessageSquareWarning className="h-4 w-4" />,
+        badge: openComplaintsCount > 0 ? openComplaintsCount : undefined,
+        group: 'الرقابة والتقارير',
       },
       {
         id: 'broadcasts',
         label: 'التعميمات والإنذار',
         icon: <Megaphone className="h-4 w-4" />,
         badge: anomaliesCount > 0 ? anomaliesCount : undefined,
-        group: 'القيادة والرقابة',
+        group: 'الرقابة والتقارير',
       },
-      {
-        id: 'audit',
-        label: 'سجل التدقيق',
-        icon: <ClipboardList className="h-4 w-4" />,
-        group: 'القيادة والرقابة',
-      },
-    ];
-
-    if (isAdmin) {
-      items.push(
-        {
-          id: 'stations_users',
-          label: 'المحطات والموظفون',
-          icon: <Building2 className="h-4 w-4" />,
-          badge: stations.length > 0 ? stations.length : undefined,
-          group: 'الشبكة والتشغيل',
-        },
-        {
-          id: 'station_ops',
-          label: 'إدارة وتشغيل محطة',
-          icon: <ShieldCheck className="h-4 w-4" />,
-          group: 'الشبكة والتشغيل',
-        }
-      );
-    }
-
-    items.push(
-      {
-        id: 'bookings',
-        label: 'تتبع الحجوزات',
-        icon: <Search className="h-4 w-4" />,
-        group: 'الشبكة والتشغيل',
-      },
-      {
-        id: 'complaints',
-        label: 'الشكاوى والمراجعة',
-        icon: <MessageSquareWarning className="h-4 w-4" />,
-        badge: openComplaintsCount > 0 ? openComplaintsCount : undefined,
-        group: 'الجودة والموثوقية',
-      }
+      { id: 'audit', label: 'سجل التدقيق', icon: <ClipboardList className="h-4 w-4" />, group: 'الرقابة والتقارير' }
     );
 
     if (isAdmin) {
       items.push(
-        {
-          id: 'stress_test',
-          label: 'اختبار الضغط والتزامن',
-          icon: <Flame className="h-4 w-4" />,
-          group: 'الجودة والموثوقية',
-        },
-        {
-          id: 'settings',
-          label: 'قواعد العمل العامة',
-          icon: <Settings className="h-4 w-4" />,
-          group: 'الجودة والموثوقية',
-        }
+        { id: 'stress_test', label: 'اختبار الضغط والتزامن', icon: <Flame className="h-4 w-4" />, group: 'الرقابة والتقارير' },
+        { id: 'settings', label: 'قواعد العمل', icon: <Settings className="h-4 w-4" />, group: 'الرقابة والتقارير' }
       );
     }
     return items;
-  }, [isAdmin, anomaliesCount, openComplaintsCount, stations.length]);
+  }, [isAdmin, stations.length, openComplaintsCount, anomaliesCount]);
 
-  const hourlyPoints = overview?.hourlyActivity ?? [];
-  const maxHourlyLiters = Math.max(10, ...hourlyPoints.map((p) => p.liters));
-
-  const filteredBookings = useMemo(() => {
-    if (bookingStatusFilter === 'all') return bookingsResult;
-    return bookingsResult.filter((b) => String(b.status) === bookingStatusFilter);
-  }, [bookingsResult, bookingStatusFilter]);
+  const filteredStations = useMemo(() => {
+    return stations.filter((s) => {
+      if (appliedStationStatus !== 'all' && s.status !== appliedStationStatus) return false;
+      if (appliedStationSearch.trim()) {
+        const q = appliedStationSearch.trim().toLowerCase();
+        return (
+          s.name.toLowerCase().includes(q) ||
+          (s.code || '').toLowerCase().includes(q) ||
+          s.city.toLowerCase().includes(q) ||
+          (s.governorate || '').toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [stations, appliedStationSearch, appliedStationStatus]);
 
   const filteredUsers = useMemo(() => {
     return usersList.filter((u) => {
-      if (roleFilter !== 'all' && u.role !== roleFilter) return false;
-      if (userSearch.trim()) {
-        const q = userSearch.trim().toLowerCase();
+      if (appliedUserRole !== 'all' && u.role !== appliedUserRole) return false;
+      if (appliedUserStatus !== 'all' && u.status !== appliedUserStatus) return false;
+      if (appliedUserSearch.trim()) {
+        const q = appliedUserSearch.trim().toLowerCase();
         return (
           u.name.toLowerCase().includes(q) ||
           u.phone.includes(q) ||
@@ -630,7 +973,12 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
       }
       return true;
     });
-  }, [usersList, roleFilter, userSearch]);
+  }, [usersList, appliedUserRole, appliedUserStatus, appliedUserSearch]);
+
+  const filteredBookings = useMemo(() => {
+    if (bookingStatusFilter === 'all') return bookingsResult;
+    return bookingsResult.filter((b) => String(b.status) === bookingStatusFilter);
+  }, [bookingsResult, bookingStatusFilter]);
 
   const filteredComplaints = useMemo(() => {
     if (complaintFilter === 'all') return complaints;
@@ -649,26 +997,189 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
     );
   }, [auditLogs, auditSearch]);
 
+  const hourlyPoints = overview?.hourlyActivity ?? [];
+  const maxHourlyLiters = Math.max(10, ...hourlyPoints.map((p) => p.liters));
   const petrolTotal = overview?.fuelBreakdown?.petrolAllocated ?? 0;
   const petrolUsed = overview?.fuelBreakdown?.petrolLiters ?? 0;
   const dieselTotal = overview?.fuelBreakdown?.dieselAllocated ?? 0;
   const dieselUsed = overview?.fuelBreakdown?.dieselLiters ?? 0;
 
-  const currentHeader = TAB_TITLES[tab];
+  // Dynamic page title, description, and primary action button matching the 5 executive screens
+  const pageHeader = useMemo(() => {
+    if (tab === 'stations' && stationCreateMode) {
+      return {
+        title: 'إضافة محطة جديدة',
+        desc: 'أدخل بيانات المحطة والمكان وعدد الطرمبات لاعتمادها في شبكة التوزيع.',
+        actions: (
+          <button
+            type="button"
+            onClick={() => setStationCreateMode(false)}
+            className="min-h-[42px] inline-flex items-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-2 text-sm font-semibold text-[#0F242D] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            <ArrowRight className="h-4 w-4" />
+            <span>العودة للمحطات</span>
+          </button>
+        ),
+      };
+    }
+    if (tab === 'stations') {
+      return {
+        title: 'المحطات',
+        desc: 'كل محطات الوقود المسجلة وحالتها وموظفوها وحجوزات اليوم. افتح محطة لإدارة بياناتها وموظفيها وحصصها.',
+        actions: isAdmin ? (
+          <button
+            type="button"
+            onClick={() => setStationCreateMode(true)}
+            className="min-h-[42px] inline-flex items-center gap-2 rounded-xl bg-[#0D6E6E] hover:bg-[#095959] px-5 py-2 text-sm font-bold text-white cursor-pointer transition-colors"
+          >
+            <Plus className="h-4 w-4" />
+            <span>إضافة محطة</span>
+          </button>
+        ) : undefined,
+      };
+    }
+    if (tab === 'users') {
+      return {
+        title: 'المستخدمون',
+        desc: 'حسابات السائقين وموظفي المحطات ومديريها والدعم وإدارة النظام، وأدوارهم وحالة كل حساب.',
+        actions: (
+          <button
+            type="button"
+            onClick={loadTabData}
+            className="min-h-[40px] inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-semibold text-[#0F242D] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            <span>تحديث</span>
+          </button>
+        ),
+      };
+    }
+    if (tab === 'allocations') {
+      return {
+        title: 'الحصص والدفعات',
+        desc: 'كل كمية وقود مخصصة لمحطة وفترتها ودفعاتها، والدفعات الجارية الآن أو المفتوحة اليوم.',
+        actions: isAdmin ? (
+          <button
+            type="button"
+            onClick={() => setAllocCreateOpen((v) => !v)}
+            className="min-h-[42px] inline-flex items-center gap-2 rounded-xl bg-[#0D6E6E] hover:bg-[#095959] px-5 py-2 text-sm font-bold text-white cursor-pointer transition-colors"
+          >
+            <Plus className="h-4 w-4" />
+            <span>{allocCreateOpen ? 'إخفاء النموذج' : 'إنشاء حصة جديدة'}</span>
+          </button>
+        ) : undefined,
+      };
+    }
+    if (tab === 'reports') {
+      return {
+        title: 'التقارير والمؤشرات',
+        desc: `مؤشرات حقيقية من الحجوزات والتعبئة والشكاوى خلال ${reportRangeInput === 'today' ? 'اليوم' : reportRangeInput === '30d' ? 'آخر 30 يوماً' : 'آخر 7 أيام'}. التصدير بصيغة تفتح في Excel، وبحد أقصى 5,000 صف لكل ملف.`,
+        actions: (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={exportingType !== null}
+              onClick={() => handleExportCsv('reconciliation')}
+              className="min-h-[40px] inline-flex items-center gap-2 rounded-xl bg-[#0D6E6E] hover:bg-[#095959] px-4 py-2 text-xs font-bold text-white disabled:opacity-50 cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>تصدير Excel (المطابقة)</span>
+            </button>
+            <button
+              type="button"
+              disabled={exportingType !== null}
+              onClick={() => handleExportCsv('fueling')}
+              className="min-h-[40px] inline-flex items-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-semibold text-[#0F242D] dark:text-slate-200 cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>تصدير التعبئات</span>
+            </button>
+          </div>
+        ),
+      };
+    }
+
+    const fallbackTitles: Record<string, { title: string; desc: string }> = {
+      overview: {
+        title: 'مركز القيادة',
+        desc: 'مراقبة الصرف بالساعة، توازن الحصص بين البترول والديزل، ورصد التجاوزات والأعطال لحظياً.',
+      },
+      station_ops: {
+        title: 'إدارة وتشغيل محطة',
+        desc: 'معاينة وتشغيل حصة ودفعات أي محطة مباشرة عند الطوارئ أو التدخل الميداني.',
+      },
+      bookings: {
+        title: 'الحجوزات والبحث',
+        desc: 'بحث فوري برقم اللوحة أو الهاتف أو رمز التذكرة مع تصفية حسب مرحلة الدور.',
+      },
+      complaints: {
+        title: 'الشكاوى والاستثناءات',
+        desc: 'مراجعة بلاغات السائقين والرد الرسمي عليها ومراقبة التعبئة الاستثنائية خارج الدور.',
+      },
+      broadcasts: {
+        title: 'التعميمات والإنذار',
+        desc: 'إرسال إشعارات فورية FCM تظهر مباشرة في تطبيق السائقين والمحطات ومتابعة الإنذارات التشغيلية.',
+      },
+      audit: {
+        title: 'سجل التدقيق',
+        desc: 'توثيق زمني غير قابل للتعديل لكل القرارات التشغيلية وتعديلات الصلاحيات والحصص.',
+      },
+      stress_test: {
+        title: 'اختبار الضغط والتزامن',
+        desc: 'اختبار عملي لثبات القفل الذري عند 100 طلب متزامن ومنع التكرار وازدواج التذاكر.',
+      },
+      settings: {
+        title: 'قواعد العمل',
+        desc: 'ضبط سقوف التعبئة ومهل الوصول وساعات المنع ونسبة احتياطي الطوارئ على مستوى الشبكة.',
+      },
+    };
+    const meta = fallbackTitles[tab] ?? fallbackTitles.overview;
+    return {
+      title: meta.title,
+      desc: meta.desc,
+      actions: (
+        <>
+          <button
+            type="button"
+            onClick={loadTabData}
+            className="min-h-[40px] inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-semibold text-[#0F242D] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            <span>تحديث مباشر</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="hidden sm:inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-[#0D6E6E] hover:bg-[#095959] px-4 py-2 text-xs font-bold text-white whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Printer className="h-3.5 w-3.5" />
+            <span>طباعة التقرير</span>
+          </button>
+        </>
+      ),
+    };
+  }, [tab, stationCreateMode, isAdmin, loadTabData, refreshing, allocCreateOpen, reportRangeInput, exportingType]);
 
   return (
     <WorkspaceShell
       user={user}
-      roleLabel={isAdmin ? 'إدارة شركة النفط' : 'الدعم والرقابة'}
-      portalSubtitle="شركة النفط اليمنية · نظام دورك"
+      roleLabel={isAdmin ? 'إدارة النظام' : 'الدعم والرقابة'}
+      portalSubtitle="رقابة الوقود وإدارة النظام"
       navItems={navItems}
       activeNavId={tab}
-      onSelectNav={(id) => setTab(id as AdminTab)}
-      pageTitle={currentHeader.title}
-      pageDescription={currentHeader.desc}
+      onSelectNav={(id) => {
+        setTab(id as AdminTab);
+        if (id !== 'stations') setStationCreateMode(false);
+      }}
+      pageTitle={pageHeader.title}
+      pageDescription={pageHeader.desc}
+      headerActions={pageHeader.actions}
       nightMode={nightMode}
       onToggleNightMode={onToggleNightMode}
       onLogout={onLogout}
+      searchValue={globalQuery}
+      onSearchChange={setGlobalQuery}
+      onSearchSubmit={handleGlobalSearchSubmit}
       sidebarExtra={
         isAdmin ? (
           <button
@@ -680,26 +1191,6 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
             <span>تشغيل المجدول الآن</span>
           </button>
         ) : undefined
-      }
-      headerActions={
-        <>
-          <button
-            type="button"
-            onClick={loadTabData}
-            className="min-h-[40px] inline-flex items-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-semibold text-[#0F242D] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-            <span>تحديث مباشر</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="hidden sm:inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-[#13313D] dark:bg-[#E5A93C] px-4 py-2 text-xs font-bold text-white dark:text-[#0F242D] hover:opacity-95 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Printer className="h-3.5 w-3.5" />
-            <span>طباعة التقرير</span>
-          </button>
-        </>
       }
     >
       <div className="space-y-6">
@@ -723,10 +1214,9 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
           </div>
         )}
 
-        {/* TAB: OVERVIEW */}
+        {/* TAB: OVERVIEW (COMMAND CENTER) */}
         {tab === 'overview' && overview && (
           <div className="space-y-6">
-            {/* Primary KPI Row */}
             <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
               <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-5">
                 <div className="text-xs text-slate-500 dark:text-slate-400">المحطات والحصص المفتوحة</div>
@@ -781,7 +1271,6 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
               </div>
             </div>
 
-            {/* Visual Analytics Row: 12-Hour Pump Throughput SVG + Fuel Breakdown + Anomaly Radar */}
             <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-stretch">
               {/* Interactive 12-Hour Pump Throughput Chart */}
               <div className="xl:col-span-7 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-5 flex flex-col justify-between">
@@ -801,7 +1290,7 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
                       </div>
                     ) : (
                       <div className="flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
-                        <span>عادي (أزرق نفطي)</span>
+                        <span>عادي</span>
                         <span>·</span>
                         <span className="text-amber-700 dark:text-amber-300">طوارئ 5%</span>
                         <span>·</span>
@@ -811,7 +1300,6 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
                   </div>
                 </div>
 
-                {/* SVG Stacked Bar Chart */}
                 <div className="w-full pt-2">
                   <div className="grid grid-cols-12 gap-2 items-end h-44 border-b border-slate-200 dark:border-slate-800 pb-2">
                     {hourlyPoints.map((pt) => {
@@ -839,7 +1327,7 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
                                 {pt.regularLiters > 0 && (
                                   <div
                                     style={{ height: `${Math.max(6, regH)}%` }}
-                                    className="w-full rounded-t-sm bg-[#13313D] dark:bg-[#38BDF8]"
+                                    className="w-full rounded-t-sm bg-[#0D6E6E] dark:bg-[#38BDF8]"
                                   />
                                 )}
                                 {pt.emergencyLiters > 0 && (
@@ -873,12 +1361,11 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
                   </div>
                 </div>
 
-                {/* Fuel Type Split (Petrol vs Diesel) */}
                 <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <div className="flex items-center justify-between text-xs mb-1.5">
                       <span className="font-semibold text-[#0F242D] dark:text-white flex items-center gap-1.5">
-                        <Fuel className="h-3.5 w-3.5 text-[#13313D] dark:text-[#E5A93C]" />
+                        <Fuel className="h-3.5 w-3.5 text-[#0D6E6E] dark:text-[#E5A93C]" />
                         بترول (بنزين)
                       </span>
                       <span className="font-mono-code tabular-nums text-slate-600 dark:text-slate-300">
@@ -887,7 +1374,7 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
                     </div>
                     <div className="h-2.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                       <div
-                        className="h-full rounded-full bg-[#13313D] dark:bg-[#E5A93C] transition-all"
+                        className="h-full rounded-full bg-[#0D6E6E] dark:bg-[#E5A93C] transition-all"
                         style={{
                           width: `${petrolTotal > 0 ? Math.min(100, Math.round((petrolUsed / petrolTotal) * 100)) : 0}%`,
                         }}
@@ -927,7 +1414,7 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
                       رصد تلقائي للتوقفات الطارئة، التعبئة اليدوية، وتأخر الدفعات
                     </p>
                   </div>
-                  <span className="font-mono-code text-xs font-bold tabular-nums text-[#13313D] dark:text-[#E5A93C]">
+                  <span className="font-mono-code text-xs font-bold tabular-nums text-[#0D6E6E] dark:text-[#E5A93C]">
                     {anomaliesCount} تنبيه
                   </span>
                 </div>
@@ -963,8 +1450,12 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
                         </div>
                         <button
                           type="button"
-                          onClick={() => setTab(an.targetTab)}
-                          className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-[#13313D] dark:text-[#E5A93C] hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                          onClick={() => {
+                            const mapped: AdminTab =
+                              an.targetTab === 'stations_users' ? 'stations' : (an.targetTab as AdminTab);
+                            setTab(mapped);
+                          }}
+                          className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-[#0D6E6E] dark:text-[#E5A93C] hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                         >
                           <span>معاينة</span>
                           <ArrowUpRight className="h-3.5 w-3.5" />
@@ -982,7 +1473,7 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
                     <button
                       type="button"
                       onClick={() => setTab('broadcasts')}
-                      className="inline-flex items-center gap-1.5 text-xs font-bold text-[#13313D] dark:text-[#E5A93C] hover:underline cursor-pointer"
+                      className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0D6E6E] dark:text-[#E5A93C] hover:underline cursor-pointer"
                     >
                       <Megaphone className="h-3.5 w-3.5" />
                       <span>إرسال تعميم رسمي للشبكة</span>
@@ -992,7 +1483,7 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
               </div>
             </div>
 
-            {/* Unified Daily Quantity Reconciliation & Live Station Readiness */}
+            {/* Unified Station Reconciliation Table */}
             <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
@@ -1008,7 +1499,7 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
                     type="button"
                     disabled={exportingType !== null}
                     onClick={() => handleExportCsv('reconciliation')}
-                    className="min-h-[38px] inline-flex items-center gap-2 rounded-xl bg-[#13313D] dark:bg-[#D9922B] px-3.5 py-1.5 text-xs font-semibold text-white dark:text-[#0F242D] disabled:opacity-50 cursor-pointer"
+                    className="min-h-[38px] inline-flex items-center gap-2 rounded-xl bg-[#0D6E6E] hover:bg-[#095959] px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-50 cursor-pointer"
                   >
                     <Download className="h-3.5 w-3.5" />
                     {exportingType === 'reconciliation' ? 'جاري التصدير...' : 'تصدير المطابقة (CSV)'}
@@ -1027,19 +1518,18 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
 
               {overview.stationSummaries.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-8 text-center">
-                  <p className="text-sm text-slate-600 dark:text-slate-300 mb-3">
-                    لم تُضف أي محطة بعد في الشبكة.
-                  </p>
-                  {isAdmin && (
-                    <button
-                      type="button"
-                      onClick={() => setTab('stations_users')}
-                      className="inline-flex items-center gap-2 rounded-xl bg-[#13313D] dark:bg-[#E5A93C] px-4 py-2 text-xs font-bold text-white dark:text-[#0F242D] cursor-pointer"
-                    >
-                      <Building2 className="h-4 w-4" />
-                      إضافة واعتماد أول محطة
-                    </button>
-                  )}
+                  <p className="text-sm text-slate-600 dark:text-slate-300 mb-3">لم تُضف أي محطة بعد في الشبكة.</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTab('stations');
+                      setStationCreateMode(true);
+                    }}
+                    className="inline-flex items-center gap-2 rounded-xl bg-[#0D6E6E] px-4 py-2 text-xs font-bold text-white cursor-pointer"
+                  >
+                    <Building2 className="h-4 w-4" />
+                    إضافة أول محطة
+                  </button>
                 </div>
               ) : (
                 <div className="overflow-x-auto">
@@ -1108,78 +1598,1519 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
                 </div>
               )}
             </div>
+          </div>
+        )}
 
-            {/* Out-of-Queue Exceptions & Repeat Plates */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-5">
-                <h2 className="font-display text-base font-bold text-[#0F242D] dark:text-white mb-1">
-                  الاستثناءات اليدوية خارج الدور
+        {/* TAB: STATIONS DIRECTORY & CREATE STATION (images 1 & 3) */}
+        {tab === 'stations' && isAdmin && (
+          stationCreateMode ? (
+            <form
+              onSubmit={handleCreateStation}
+              className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-6 sm:p-8 space-y-8"
+            >
+              {/* Section 1: بيانات المحطة */}
+              <div className="space-y-4">
+                <h2 className="font-display text-lg font-bold text-[#0D6E6E] dark:text-[#E5A93C] pb-2 border-b border-slate-100 dark:border-slate-800">
+                  بيانات المحطة
                 </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
-                  كل تعبئة تمت خارج الطابور المجدول تُسجل باللوحة والكمية والسبب والموظف المنفذ.
-                </p>
-                {!overview.recentExceptions || overview.recentExceptions.length === 0 ? (
-                  <p className="text-sm text-emerald-700 dark:text-emerald-400 font-medium">
-                    لا توجد أي استثناءات يدوية خارج الدور حتى الآن.
-                  </p>
-                ) : (
-                  <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-80 overflow-y-auto text-sm">
-                    {overview.recentExceptions.map((ex) => (
-                      <div key={ex.id} className="py-3 flex items-start justify-between gap-3">
-                        <div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono-code font-bold text-[#0F242D] dark:text-white">{ex.plate_number}</span>
-                            <span className="text-xs text-slate-500 dark:text-slate-400">
-                              · {ex.station_name} · {ex.staff_name}
-                            </span>
-                          </div>
-                          <div className="text-xs text-red-700 dark:text-red-300 mt-1">السبب: {ex.exception_reason}</div>
-                        </div>
-                        <div className="text-left shrink-0">
-                          <div className="font-mono-code font-bold text-[#0F242D] dark:text-white tabular-nums">
-                            {ex.liters} لتر
-                          </div>
-                          <div className="text-[11px] text-slate-400 tabular-nums">
-                            {new Date(ex.fueled_at).toLocaleTimeString('ar-YE', { hour: '2-digit', minute: '2-digit' })}
-                          </div>
-                        </div>
-                      </div>
-                    ))}
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 items-start">
+                  <div>
+                    <label className="block text-sm font-semibold text-[#0F242D] dark:text-white mb-1.5">
+                      اسم المحطة <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={stName}
+                      onChange={(e) => setStName(e.target.value)}
+                      placeholder="مثال: محطة النور"
+                      className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3.5 text-sm"
+                    />
                   </div>
-                )}
+
+                  <div>
+                    <label className="block text-sm font-semibold text-[#0F242D] dark:text-white mb-1.5">
+                      رمز المحطة <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      dir="ltr"
+                      value={stCode}
+                      onChange={(e) => setStCode(e.target.value.toUpperCase())}
+                      placeholder="ST-01"
+                      className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3.5 text-sm font-mono-code text-right"
+                    />
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      رمز قصير فريد يميّز المحطة في التقارير، ولا يظهر للسائقين.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-semibold text-[#0F242D] dark:text-white mb-1.5">
+                      حالة المحطة
+                    </label>
+                    <select
+                      value={stStatus}
+                      onChange={(e) => setStStatus(e.target.value as 'pending' | 'active' | 'suspended')}
+                      className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3.5 text-sm"
+                    >
+                      <option value="active">نشطة (معتمدة وتستقبل حجوزات)</option>
+                      <option value="pending">مسودة</option>
+                      <option value="suspended">إيقاف طارئ / موقوفة</option>
+                    </select>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      المسودة لا تستقبل حجوزات. الإيقاف الطارئ للحالات الخطرة فقط.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-semibold text-[#0F242D] dark:text-white mb-1.5">
+                      هاتف المحطة
+                    </label>
+                    <input
+                      type="tel"
+                      dir="ltr"
+                      value={stPhone}
+                      onChange={(e) => setStPhone(e.target.value)}
+                      placeholder="77xxxxxxx"
+                      className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3.5 text-sm font-mono-code text-right"
+                    />
+                  </div>
+                </div>
               </div>
 
-              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-5">
-                <h2 className="font-display text-base font-bold text-[#0F242D] dark:text-white mb-1">
-                  مراقبة تكرار اللوحات المستفيدة
+              {/* Section 2: المكان */}
+              <div className="space-y-4">
+                <h2 className="font-display text-lg font-bold text-[#0D6E6E] dark:text-[#E5A93C] pb-2 border-b border-slate-100 dark:border-slate-800">
+                  المكان
                 </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
-                  أعلى اللوحات تكراراً في التعبئة لمراجعة الالتزام بسقف الاستهلاك وفترة المنع.
-                </p>
-                {overview.repeatPlates.length === 0 ? (
-                  <p className="text-sm text-slate-500 dark:text-slate-400">لا توجد عمليات تعبئة مسجلة بعد.</p>
-                ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div>
+                    <label className="block text-sm font-semibold text-[#0F242D] dark:text-white mb-1.5">
+                      المحافظة
+                    </label>
+                    <input
+                      type="text"
+                      value={stGovernorate}
+                      onChange={(e) => setStGovernorate(e.target.value)}
+                      placeholder="مثال: أمانة العاصمة / عدن"
+                      className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-semibold text-[#0F242D] dark:text-white mb-1.5">
+                      المدينة
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={stCity}
+                      onChange={(e) => setStCity(e.target.value)}
+                      placeholder="صنعاء / تعز / المكلا"
+                      className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-semibold text-[#0F242D] dark:text-white mb-1.5">
+                      الحي أو المديرية
+                    </label>
+                    <input
+                      type="text"
+                      value={stArea}
+                      onChange={(e) => setStArea(e.target.value)}
+                      placeholder="مثال: التحرير"
+                      className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-semibold text-[#0F242D] dark:text-white mb-1.5">
+                      العنوان التفصيلي
+                    </label>
+                    <input
+                      type="text"
+                      value={stAddress}
+                      onChange={(e) => setStAddress(e.target.value)}
+                      placeholder="الشارع الرئيسي - جوار..."
+                      className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3.5 text-sm"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Section 3: الطرمبات */}
+              <div className="space-y-4">
+                <div>
+                  <h2 className="font-display text-lg font-bold text-[#0D6E6E] dark:text-[#E5A93C] pb-2 border-b border-slate-100 dark:border-slate-800">
+                    الطرمبات
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-2">
+                    عدد الطرمبات يُستخدم لحساب مقاعد كل دفعة تلقائياً ما لم تُحدَّد سعة يدوية في الحصة.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-semibold text-[#0F242D] dark:text-white mb-1.5">
+                      طرمبات السيارات
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={stPumpsCar}
+                      onChange={(e) => setStPumpsCar(Number(e.target.value))}
+                      className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3.5 text-sm font-mono-code"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-semibold text-[#0F242D] dark:text-white mb-1.5">
+                      طرمبات الدراجات النارية
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={20}
+                      value={stPumpsMoto}
+                      onChange={(e) => setStPumpsMoto(Number(e.target.value))}
+                      className="w-full min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3.5 text-sm font-mono-code"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 pt-4 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="submit"
+                  className="min-h-[44px] rounded-xl bg-[#0D6E6E] hover:bg-[#095959] px-6 py-2.5 text-sm font-bold text-white cursor-pointer transition-colors"
+                >
+                  حفظ واعتماد المحطة
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStationCreateMode(false)}
+                  className="min-h-[44px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-5 py-2.5 text-sm font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  إلغاء
+                </button>
+              </div>
+            </form>
+          ) : (
+            <div className="space-y-5">
+              {/* Filter Bar matching image_f80a30ab.png */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setAppliedStationSearch(stationSearchInput);
+                  setAppliedStationStatus(stationStatusFilter);
+                }}
+                className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-4 sm:p-5"
+              >
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                  <div className="md:col-span-6">
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">بحث</label>
+                    <input
+                      type="text"
+                      value={stationSearchInput}
+                      onChange={(e) => setStationSearchInput(e.target.value)}
+                      placeholder="اسم المحطة أو رمزها أو المدينة"
+                      className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3.5 text-sm"
+                    />
+                  </div>
+                  <div className="md:col-span-4">
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">الحالة</label>
+                    <select
+                      value={stationStatusFilter}
+                      onChange={(e) => setStationStatusFilter(e.target.value as typeof stationStatusFilter)}
+                      className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3.5 text-sm"
+                    >
+                      <option value="all">كل الحالات</option>
+                      <option value="active">نشطة</option>
+                      <option value="pending">مسودة</option>
+                      <option value="suspended">موقوفة</option>
+                    </select>
+                  </div>
+                  <div className="md:col-span-2 flex gap-2">
+                    <button
+                      type="submit"
+                      className="w-full min-h-[42px] rounded-xl bg-[#0D6E6E] hover:bg-[#095959] px-5 text-sm font-bold text-white cursor-pointer"
+                    >
+                      تصفية
+                    </button>
+                  </div>
+                </div>
+              </form>
+
+              {/* Station List / Empty State */}
+              {filteredStations.length === 0 ? (
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-12 text-center space-y-3">
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border-2 border-[#0D6E6E] text-[#0D6E6E] dark:border-[#E5A93C] dark:text-[#E5A93C]">
+                    <Building2 className="h-5 w-5" />
+                  </div>
+                  <h3 className="font-display text-base font-bold text-[#0F242D] dark:text-white">
+                    {stations.length === 0 ? 'لا محطات بعد' : 'لا توجد محطات مطابقة'}
+                  </h3>
+                  <p className="text-sm text-slate-500 dark:text-slate-400">
+                    {stations.length === 0
+                      ? 'أضف أول محطة لبدء استقبال الحصص والحجوزات.'
+                      : 'عدّل كلمات البحث أو أضف محطة جديدة.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setStationCreateMode(true)}
+                    className="inline-flex items-center gap-2 rounded-xl bg-[#0D6E6E] hover:bg-[#095959] px-5 py-2.5 text-sm font-bold text-white cursor-pointer"
+                  >
+                    <Plus className="h-4 w-4" />
+                    <span>إضافة محطة</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] overflow-hidden">
                   <div className="overflow-x-auto">
                     <table className="w-full text-sm">
                       <thead>
-                        <tr className="border-b border-slate-200 dark:border-slate-700 text-xs text-slate-500 dark:text-slate-400">
-                          <th className="py-2 text-right">رقم اللوحة</th>
-                          <th className="py-2 text-right">مرات التعبئة</th>
-                          <th className="py-2 text-right">إجمالي اللترات</th>
+                        <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 text-xs text-slate-500 dark:text-slate-400">
+                          <th className="py-3 px-4 text-right">الرمز والمحطة</th>
+                          <th className="py-3 px-4 text-right">الموقع</th>
+                          <th className="py-3 px-4 text-right">الطرمبات</th>
+                          <th className="py-3 px-4 text-right">الموظفون / الحصص</th>
+                          <th className="py-3 px-4 text-right">حجوزات اليوم</th>
+                          <th className="py-3 px-4 text-right">الحالة</th>
+                          <th className="py-3 px-4 text-right">إجراءات</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                        {overview.repeatPlates.map((rp) => (
-                          <tr key={rp.plate_number}>
-                            <td className="py-2.5 font-mono-code font-semibold text-[#0F242D] dark:text-white">{rp.plate_number}</td>
-                            <td className="py-2.5 font-mono-code tabular-nums">{rp.fills}</td>
-                            <td className="py-2.5 font-mono-code tabular-nums">{rp.total_liters}</td>
-                          </tr>
-                        ))}
+                        {filteredStations.map((s) => {
+                          const stMeta = STATION_STATUS_AR[s.status] ?? STATION_STATUS_AR.pending;
+                          return (
+                            <tr key={s.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-900/30">
+                              <td className="py-3.5 px-4">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono-code text-xs font-bold text-[#0D6E6E] dark:text-[#E5A93C]">
+                                    {s.code || `ST-${String(s.id).padStart(2, '0')}`}
+                                  </span>
+                                  <span className="font-bold text-[#0F242D] dark:text-white">{s.name}</span>
+                                </div>
+                                {s.phone && (
+                                  <div className="font-mono-code text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                                    {s.phone}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-3.5 px-4 text-xs text-slate-600 dark:text-slate-300">
+                                <div className="font-semibold text-[#0F242D] dark:text-slate-200">
+                                  {[s.governorate, s.city].filter(Boolean).join(' · ')}
+                                </div>
+                                <div>{[s.area, s.address].filter(Boolean).join(' — ')}</div>
+                              </td>
+                              <td className="py-3.5 px-4 font-mono-code text-xs tabular-nums whitespace-nowrap">
+                                {s.pumps_car ?? 2} سيارات · {s.pumps_motorcycle ?? 1} دراجات
+                              </td>
+                              <td className="py-3.5 px-4 font-mono-code text-xs tabular-nums whitespace-nowrap">
+                                {s.staff_count ?? 0} موظف · {s.open_allocs_count ?? 0} حصة مفتوحة
+                              </td>
+                              <td className="py-3.5 px-4 font-mono-code text-sm font-bold tabular-nums text-[#0F242D] dark:text-white">
+                                {s.today_bookings_count ?? 0}
+                              </td>
+                              <td className="py-3.5 px-4 whitespace-nowrap">
+                                <span className={`inline-block rounded-lg px-2.5 py-1 text-xs font-semibold ${stMeta.cls}`}>
+                                  {stMeta.label}
+                                </span>
+                              </td>
+                              <td className="py-3.5 px-4 whitespace-nowrap">
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedOpsStationId(s.id);
+                                      setTab('station_ops');
+                                    }}
+                                    className="min-h-[34px] rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-xs font-semibold text-[#0F242D] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                                  >
+                                    تشغيل
+                                  </button>
+                                  {s.status === 'active' ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleToggleStation(s.id, 'suspended')}
+                                      className="min-h-[34px] rounded-lg border border-amber-300 dark:border-amber-800 px-2.5 py-1 text-xs font-semibold text-amber-800 dark:text-amber-300 cursor-pointer"
+                                    >
+                                      إيقاف
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleToggleStation(s.id, 'active')}
+                                      className="min-h-[34px] rounded-lg bg-[#0D6E6E] px-2.5 py-1 text-xs font-semibold text-white cursor-pointer"
+                                    >
+                                      تفعيل
+                                    </button>
+                                  )}
+                                  {confirmDeleteStationId === s.id ? (
+                                    <div className="flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeleteStation(s.id)}
+                                        className="min-h-[34px] rounded-lg bg-red-700 hover:bg-red-800 px-2.5 py-1 text-xs font-bold text-white cursor-pointer"
+                                      >
+                                        تأكيد الحذف
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteStationId(null)}
+                                        className="min-h-[34px] rounded-lg border border-slate-300 dark:border-slate-700 px-2 py-1 text-xs cursor-pointer"
+                                      >
+                                        إلغاء
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteStationId(s.id)}
+                                      className="min-h-[34px] inline-flex items-center gap-1 rounded-lg border border-red-200 dark:border-red-900 px-2.5 py-1 text-xs font-semibold text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                      <span>حذف</span>
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
+                </div>
+              )}
+            </div>
+          )
+        )}
+
+        {/* TAB: USERS & ROLES (matching image_57a2b5ed.png) */}
+        {tab === 'users' && isAdmin && (
+          <div className="space-y-5">
+            {/* Collapsible + إنشاء حساب جديد */}
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setCreateUserExpanded((v) => !v)}
+                className="w-full px-5 py-4 flex items-center justify-between gap-3 text-right hover:bg-slate-50/70 dark:hover:bg-slate-900/30 cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2 font-display text-sm font-bold text-[#0D6E6E] dark:text-[#E5A93C]">
+                  <UserPlus className="h-4 w-4" />
+                  <span>+ إنشاء حساب جديد</span>
+                </span>
+                {createUserExpanded ? (
+                  <ChevronUp className="h-4 w-4 text-slate-400" />
+                ) : (
+                  <ChevronDown className="h-4 w-4 text-slate-400" />
                 )}
+              </button>
+
+              {createUserExpanded && (
+                <form
+                  onSubmit={handleCreateUser}
+                  className="border-t border-slate-100 dark:border-slate-800 p-5 space-y-4 bg-slate-50/40 dark:bg-slate-900/20"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                    <input
+                      type="text"
+                      required
+                      value={uName}
+                      onChange={(e) => setUName(e.target.value)}
+                      placeholder="الاسم الكامل"
+                      className="min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm"
+                    />
+                    <input
+                      type="tel"
+                      required
+                      dir="ltr"
+                      value={uPhone}
+                      onChange={(e) => setUPhone(e.target.value)}
+                      placeholder="رقم الهاتف"
+                      className="min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm font-mono-code text-right"
+                    />
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      value={uPass}
+                      onChange={(e) => setUPass(e.target.value)}
+                      placeholder="كلمة المرور (6+ أحرف)"
+                      className="min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm"
+                    />
+                    <select
+                      value={uRole}
+                      onChange={(e) => setURole(e.target.value as typeof uRole)}
+                      className="min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 px-3 text-sm bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white"
+                    >
+                      <option value="station_manager">مدير محطة</option>
+                      <option value="station_staff">موظف محطة</option>
+                      <option value="support">دعم ومراجع شكاوى</option>
+                      <option value="driver">سائق</option>
+                      <option value="admin">إدارة النظام</option>
+                    </select>
+                    {(uRole === 'station_manager' || uRole === 'station_staff') ? (
+                      <select
+                        value={uStationId}
+                        onChange={(e) => setUStationId(e.target.value)}
+                        className="min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 px-3 text-sm bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white"
+                      >
+                        {stations.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            محطة: {s.name}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <button
+                        type="submit"
+                        className="min-h-[42px] rounded-xl bg-[#0D6E6E] hover:bg-[#095959] px-5 text-sm font-bold text-white cursor-pointer"
+                      >
+                        إنشاء الحساب
+                      </button>
+                    )}
+                  </div>
+                  {(uRole === 'station_manager' || uRole === 'station_staff') && (
+                    <button
+                      type="submit"
+                      className="min-h-[42px] rounded-xl bg-[#0D6E6E] hover:bg-[#095959] px-6 text-sm font-bold text-white cursor-pointer"
+                    >
+                      إنشاء الحساب وربطه بالمحطة
+                    </button>
+                  )}
+                </form>
+              )}
+            </div>
+
+            {/* Filter Bar matching image_57a2b5ed.png */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setAppliedUserSearch(userSearchInput);
+                setAppliedUserRole(userRoleInput);
+                setAppliedUserStatus(userStatusInput);
+              }}
+              className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-4 sm:p-5"
+            >
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                <div className="md:col-span-5">
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">بحث</label>
+                  <input
+                    type="text"
+                    value={userSearchInput}
+                    onChange={(e) => setUserSearchInput(e.target.value)}
+                    placeholder="الاسم أو رقم الهاتف"
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3.5 text-sm"
+                  />
+                </div>
+                <div className="md:col-span-3">
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">الدور</label>
+                  <select
+                    value={userRoleInput}
+                    onChange={(e) => setUserRoleInput(e.target.value)}
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3.5 text-sm"
+                  >
+                    <option value="all">كل الأدوار</option>
+                    <option value="admin">إدارة النظام</option>
+                    <option value="station_manager">مدير محطة</option>
+                    <option value="station_staff">موظف محطة</option>
+                    <option value="support">دعم ومراجع شكاوى</option>
+                    <option value="driver">سائق</option>
+                  </select>
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">حالة الحساب</label>
+                  <select
+                    value={userStatusInput}
+                    onChange={(e) => setUserStatusInput(e.target.value)}
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3.5 text-sm"
+                  >
+                    <option value="all">كل الحالات</option>
+                    <option value="active">نشط</option>
+                    <option value="restricted">مقيّد مؤقتاً</option>
+                    <option value="suspended">موقوف</option>
+                  </select>
+                </div>
+                <div className="md:col-span-2">
+                  <button
+                    type="submit"
+                    className="w-full min-h-[42px] rounded-xl bg-[#0D6E6E] hover:bg-[#095959] px-5 text-sm font-bold text-white cursor-pointer"
+                  >
+                    تصفية
+                  </button>
+                </div>
+              </div>
+            </form>
+
+            {/* Single Admin Warning Banner matching image_57a2b5ed.png */}
+            {activeAdminCount <= 1 && (
+              <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/35 px-4 py-3 text-sm font-medium text-amber-950 dark:text-amber-200">
+                يوجد حساب إدارة نشط واحد فقط. أنشئ حساب إدارة ثانياً وفعّله، حتى لا تُقفل اللوحة إذا فُقد الوصول إلى هذا الحساب.
+              </div>
+            )}
+
+            {/* Users Table with Inline Role & Status Save */}
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 text-xs text-slate-500 dark:text-slate-400">
+                      <th className="py-3.5 px-4 text-right">الاسم والهاتف</th>
+                      <th className="py-3.5 px-4 text-right">الدور</th>
+                      <th className="py-3.5 px-4 text-right">الحالة</th>
+                      <th className="py-3.5 px-4 text-right">آخر دخول</th>
+                      <th className="py-3.5 px-4 text-right">تغيير الدور أو الحالة</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {filteredUsers.map((u) => {
+                      const statusMeta = USER_STATUS_AR[u.status] ?? USER_STATUS_AR.active;
+                      const draft = userDrafts[u.id] ?? {
+                        role: u.role,
+                        status: u.status,
+                        stationId: u.station_id ? String(u.station_id) : stations[0] ? String(stations[0].id) : '',
+                      };
+                      const needsStation = draft.role === 'station_manager' || draft.role === 'station_staff';
+                      return (
+                        <tr key={u.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-900/30">
+                          <td className="py-3.5 px-4">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-bold text-[#0F242D] dark:text-white">{u.name}</span>
+                              {u.id === user.id && (
+                                <span className="rounded-md bg-sky-50 dark:bg-sky-950/60 px-2 py-0.5 text-[11px] font-bold text-sky-700 dark:text-sky-300">
+                                  حسابك
+                                </span>
+                              )}
+                            </div>
+                            <div className="font-mono-code text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                              {u.phone}
+                              {u.station_name ? ` · ${u.station_name}` : ''}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4 text-sm text-[#0F242D] dark:text-slate-200 whitespace-nowrap">
+                            {ROLE_AR[u.role] || u.role}
+                          </td>
+                          <td className="py-3.5 px-4 whitespace-nowrap">
+                            <span className={`inline-block rounded-lg px-2.5 py-1 text-xs font-semibold ${statusMeta.cls}`}>
+                              {statusMeta.label}
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-4 font-mono-code text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                            {formatDateTimeShort(u.last_login_at)}
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs text-slate-500 dark:text-slate-400">الدور</span>
+                              <select
+                                value={draft.role}
+                                onChange={(e) =>
+                                  setUserDrafts((prev) => ({
+                                    ...prev,
+                                    [u.id]: { ...draft, role: e.target.value },
+                                  }))
+                                }
+                                className="min-h-[36px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 text-xs text-[#0F242D] dark:text-white"
+                              >
+                                <option value="admin">إدارة النظام</option>
+                                <option value="station_manager">مدير محطة</option>
+                                <option value="station_staff">موظف محطة</option>
+                                <option value="support">دعم</option>
+                                <option value="driver">سائق</option>
+                              </select>
+                              <span className="text-xs text-slate-500 dark:text-slate-400">الحالة</span>
+                              <select
+                                value={draft.status}
+                                onChange={(e) =>
+                                  setUserDrafts((prev) => ({
+                                    ...prev,
+                                    [u.id]: { ...draft, status: e.target.value },
+                                  }))
+                                }
+                                className="min-h-[36px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 text-xs text-[#0F242D] dark:text-white"
+                              >
+                                <option value="active">نشط</option>
+                                <option value="restricted">مقيّد</option>
+                                <option value="suspended">موقوف</option>
+                              </select>
+                              {needsStation && stations.length > 0 && (
+                                <select
+                                  value={draft.stationId}
+                                  onChange={(e) =>
+                                    setUserDrafts((prev) => ({
+                                      ...prev,
+                                      [u.id]: { ...draft, stationId: e.target.value },
+                                    }))
+                                  }
+                                  className="min-h-[36px] max-w-[160px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs text-[#0F242D] dark:text-white"
+                                >
+                                  {stations.map((st) => (
+                                    <option key={st.id} value={st.id}>
+                                      {st.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                              <button
+                                type="button"
+                                disabled={savingUserId === u.id}
+                                onClick={() => handleSaveUserRow(u)}
+                                className="min-h-[36px] rounded-lg bg-[#0D6E6E] hover:bg-[#095959] px-3.5 text-xs font-bold text-white disabled:opacity-50 cursor-pointer"
+                              >
+                                {savingUserId === u.id ? '...' : 'حفظ'}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Emergency Priority Vehicles Registry (5%) */}
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-5 space-y-3">
+              <div>
+                <h2 className="font-display text-base font-bold text-[#0F242D] dark:text-white">
+                  المركبات وأولوية الطوارئ الموثقة (5%)
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  تُمنح هذه الصفة لمركبات الإسعاف والطوارئ والجهات الحرجة لتستفيد من احتياطي الـ 5%.
+                </p>
+              </div>
+              <div className="divide-y divide-slate-100 dark:divide-slate-800 text-sm max-h-72 overflow-y-auto">
+                {vehiclesList.length === 0 ? (
+                  <p className="text-slate-500 dark:text-slate-400 py-3">لا توجد مركبات مسجلة بعد.</p>
+                ) : (
+                  vehiclesList.map((v) => (
+                    <div key={v.id} className="py-2.5 flex items-center justify-between gap-2">
+                      <div>
+                        <div className="font-mono-code font-bold text-[#0F242D] dark:text-white">{v.plate_number}</div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400">
+                          {v.owner_name} · {v.type === 'car' ? 'سيارة' : 'دراجة'} ·{' '}
+                          {v.fuel_type === 'petrol' ? 'بترول' : 'ديزل'}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleTogglePriority(v.id, v.priority_flag)}
+                        className={`min-h-[34px] rounded-lg px-3 py-1 text-xs font-semibold cursor-pointer ${
+                          v.priority_flag === 1
+                            ? 'bg-[#E5A93C] text-[#0F242D] font-bold'
+                            : 'border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {v.priority_flag === 1 ? 'طوارئ موثقة ✓' : 'منح صفة طوارئ'}
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB: ALLOCATIONS & BATCHES (matching image_eb5a7b13.png) */}
+        {tab === 'allocations' && isAdmin && (
+          <div className="space-y-6">
+            {/* Central Create Allocation Panel */}
+            {allocCreateOpen && (
+              <form
+                onSubmit={handleCreateCentralAllocation}
+                className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-6 space-y-5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="font-display text-base font-bold text-[#0D6E6E] dark:text-[#E5A93C]">
+                    فتح حصة وقود وتوليد الدفعات الزمنية تلقائياً
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={handlePreviewNewAllocation}
+                    className="min-h-[36px] rounded-lg border border-slate-300 dark:border-slate-700 px-3 text-xs font-semibold text-[#0F242D] dark:text-slate-200 cursor-pointer"
+                  >
+                    احتساب المعاينة قبل الفتح
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">المحطة</label>
+                    <select
+                      value={newAllocStationId}
+                      onChange={(e) => {
+                        const sid = e.target.value;
+                        setNewAllocStationId(sid);
+                        const st = stations.find((x) => String(x.id) === sid);
+                        if (st) {
+                          setNewAllocPumpsCar(st.pumps_car || 2);
+                          setNewAllocPumpsMoto(st.pumps_motorcycle || 1);
+                        }
+                      }}
+                      className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm"
+                    >
+                      {stations.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name} ({s.code || `ST-${s.id}`})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">نوع الوقود</label>
+                    <select
+                      value={newAllocFuel}
+                      onChange={(e) => setNewAllocFuel(e.target.value as 'petrol' | 'diesel')}
+                      className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm"
+                    >
+                      <option value="petrol">بترول (بنزين)</option>
+                      <option value="diesel">ديزل (سولار)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">إجمالي الكمية (لتر)</label>
+                    <input
+                      type="number"
+                      min={200}
+                      step={100}
+                      value={newAllocLiters}
+                      onChange={(e) => setNewAllocLiters(Number(e.target.value))}
+                      className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm font-mono-code"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">نسبة السيارات (%)</label>
+                    <input
+                      type="number"
+                      min={10}
+                      max={100}
+                      value={newAllocCarShare}
+                      onChange={(e) => setNewAllocCarShare(Number(e.target.value))}
+                      className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm font-mono-code"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">سقف السيارة (لتر)</label>
+                    <input
+                      type="number"
+                      min={10}
+                      max={100}
+                      value={newAllocMaxCar}
+                      onChange={(e) => setNewAllocMaxCar(Number(e.target.value))}
+                      className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm font-mono-code"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">سقف الدراجة (لتر)</label>
+                    <input
+                      type="number"
+                      min={4}
+                      max={40}
+                      value={newAllocMaxMoto}
+                      onChange={(e) => setNewAllocMaxMoto(Number(e.target.value))}
+                      className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm font-mono-code"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">بداية الحصة</label>
+                    <input
+                      type="datetime-local"
+                      value={newAllocStartsAt}
+                      onChange={(e) => setNewAllocStartsAt(e.target.value)}
+                      className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-mono-code"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">نهاية الحصة</label>
+                    <input
+                      type="datetime-local"
+                      value={newAllocEndsAt}
+                      onChange={(e) => setNewAllocEndsAt(e.target.value)}
+                      className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs font-mono-code"
+                    />
+                  </div>
+                </div>
+
+                {newAllocPreview && (
+                  <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/30 p-4 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                    <div>
+                      <div className="text-slate-500 dark:text-slate-400">دفعات السيارات</div>
+                      <div className="font-mono-code font-bold text-[#0F242D] dark:text-white mt-0.5 tabular-nums">
+                        {newAllocPreview.car.batchCount} دفعة ({newAllocPreview.car.totalVehicles} سيارة)
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-slate-500 dark:text-slate-400">دفعات الدراجات</div>
+                      <div className="font-mono-code font-bold text-[#0F242D] dark:text-white mt-0.5 tabular-nums">
+                        {newAllocPreview.motorcycle.batchCount} دفعة ({newAllocPreview.motorcycle.totalVehicles} دراجة)
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-slate-500 dark:text-slate-400">احتياطي الطوارئ (5%)</div>
+                      <div className="font-mono-code font-bold text-amber-700 dark:text-amber-300 mt-0.5 tabular-nums">
+                        {newAllocPreview.emergency.reserveLiters} لتر
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-slate-500 dark:text-slate-400">الذروة المتوقعة بالمحطة</div>
+                      <div className="font-mono-code font-bold text-[#0F242D] dark:text-white mt-0.5 tabular-nums">
+                        {newAllocPreview.peakAtStationEstimate} مركبة
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center gap-3">
+                  <button
+                    type="submit"
+                    className="min-h-[42px] rounded-xl bg-[#0D6E6E] hover:bg-[#095959] px-6 text-sm font-bold text-white cursor-pointer"
+                  >
+                    اعتماد وفتح الحصة الآن
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAllocCreateOpen(false)}
+                    className="min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 px-4 text-sm font-semibold cursor-pointer"
+                  >
+                    إلغاء
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* Live & Today Batches Card matching image_eb5a7b13.png */}
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-6 space-y-4">
+              <h2 className="font-display text-lg font-bold text-[#0F242D] dark:text-white">
+                الدفعات الجارية والمفتوحة اليوم
+              </h2>
+              {liveBatches.length === 0 ? (
+                <div className="py-10 text-center space-y-2">
+                  <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full border-2 border-[#0D6E6E] text-[#0D6E6E] dark:border-[#E5A93C] dark:text-[#E5A93C]">
+                    <Clock className="h-5 w-5" />
+                  </div>
+                  <div className="font-display text-base font-bold text-[#0F242D] dark:text-white">لا دفعات جارية الآن</div>
+                  <p className="text-sm text-slate-500 dark:text-slate-400">
+                    الدفعات الجارية هي التي يُنادى عليها أو تُعبَّأ، إضافة إلى دفعات اليوم المفتوحة للحجز.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {liveBatches.map((b) => (
+                    <div
+                      key={b.id}
+                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-4 space-y-2"
+                    >
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold text-[#0D6E6E] dark:text-[#E5A93C]">
+                          {b.station_name}
+                        </span>
+                        <span className="font-mono-code text-slate-500 dark:text-slate-400">
+                          {b.fuel_type === 'petrol' ? 'بترول' : 'ديزل'}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="font-display font-bold text-sm text-[#0F242D] dark:text-white">
+                          دفعة #{b.batch_number} · {b.vehicle_type === 'car' ? 'سيارات' : 'دراجات'}
+                        </span>
+                        <span className="font-mono-code text-xs font-bold tabular-nums text-[#0F242D] dark:text-white">
+                          {b.booked_count} / {b.capacity}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                        <span className="tabular-nums">{formatDateTimeShort(b.scheduled_at)}</span>
+                        <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                          {b.status === 'called'
+                            ? 'تم النداء'
+                            : b.status === 'receiving'
+                              ? 'تحت التعبئة'
+                              : 'مفتوحة للحجز'}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Allocations Multi-Filter Bar */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setAppliedAllocFilter({
+                  q: allocSearchInput,
+                  stationId: allocStationInput,
+                  fuelType: allocFuelInput,
+                  status: allocStatusInput,
+                });
+              }}
+              className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-4 sm:p-5"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
+                <div className="lg:col-span-4">
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">بحث بالمحطة</label>
+                  <input
+                    type="text"
+                    value={allocSearchInput}
+                    onChange={(e) => setAllocSearchInput(e.target.value)}
+                    placeholder="اسم المحطة أو رمزها"
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-sm"
+                  />
+                </div>
+                <div className="lg:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">المحطة</label>
+                  <select
+                    value={allocStationInput}
+                    onChange={(e) => setAllocStationInput(e.target.value)}
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm"
+                  >
+                    <option value="0">كل المحطات</option>
+                    {stations.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="lg:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">الوقود</label>
+                  <select
+                    value={allocFuelInput}
+                    onChange={(e) => setAllocFuelInput(e.target.value)}
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm"
+                  >
+                    <option value="all">كل الأنواع</option>
+                    <option value="petrol">بترول</option>
+                    <option value="diesel">ديزل</option>
+                  </select>
+                </div>
+                <div className="lg:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">الحالة</label>
+                  <select
+                    value={allocStatusInput}
+                    onChange={(e) => setAllocStatusInput(e.target.value)}
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm"
+                  >
+                    <option value="all">كل الحالات</option>
+                    <option value="open">مفتوحة</option>
+                    <option value="paused">متوقفة مؤقتاً</option>
+                    <option value="emergency_stopped">إيقاف طارئ</option>
+                    <option value="closed">مغلقة</option>
+                  </select>
+                </div>
+                <div className="lg:col-span-2">
+                  <button
+                    type="submit"
+                    className="w-full min-h-[42px] rounded-xl bg-[#0D6E6E] hover:bg-[#095959] px-5 text-sm font-bold text-white cursor-pointer"
+                  >
+                    تصفية
+                  </button>
+                </div>
+              </div>
+            </form>
+
+            {/* All Allocations Table */}
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-5 space-y-4">
+              <h2 className="font-display text-lg font-bold text-[#0F242D] dark:text-white">كل الحصص</h2>
+              {allocationsList.length === 0 ? (
+                <p className="text-sm text-slate-500 dark:text-slate-400 py-6 text-center">
+                  لا توجد حصص مسجلة مطابقة لعوامل التصفية.
+                </p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+                        <th className="py-2.5 text-right">المحطة</th>
+                        <th className="py-2.5 text-right">الوقود</th>
+                        <th className="py-2.5 text-right">المخصص / المتبقي</th>
+                        <th className="py-2.5 text-right">الفترة</th>
+                        <th className="py-2.5 text-right">الدفعات</th>
+                        <th className="py-2.5 text-right">الحالة</th>
+                        <th className="py-2.5 text-right">تحكم فوري</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {allocationsList.map((a) => {
+                        const stMeta = ALLOC_STATUS_AR[a.status] ?? ALLOC_STATUS_AR.draft;
+                        return (
+                          <tr key={a.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-900/30">
+                            <td className="py-3">
+                              <div className="font-semibold text-[#0F242D] dark:text-white">{a.station_name}</div>
+                              <div className="font-mono-code text-xs text-slate-500 dark:text-slate-400">
+                                {a.station_code || `ST-${a.station_id}`} · {a.station_city}
+                              </div>
+                            </td>
+                            <td className="py-3 font-semibold">{a.fuel_type === 'petrol' ? 'بترول' : 'ديزل'}</td>
+                            <td className="py-3 font-mono-code tabular-nums whitespace-nowrap">
+                              <span className="font-bold text-[#0F242D] dark:text-white">
+                                {Number(a.remaining_liters).toLocaleString('en-US')}
+                              </span>
+                              <span className="text-slate-400"> / {Number(a.total_liters).toLocaleString('en-US')} لتر</span>
+                            </td>
+                            <td className="py-3 font-mono-code text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                              {formatDateTimeShort(a.starts_at)} ← {formatDateTimeShort(a.ends_at)}
+                            </td>
+                            <td className="py-3 font-mono-code text-xs tabular-nums">
+                              {a.batches_count} دفعة ({a.active_bookings_count} نشط)
+                            </td>
+                            <td className="py-3 whitespace-nowrap">
+                              <span className={`inline-block rounded-lg px-2.5 py-1 text-xs font-semibold ${stMeta.cls}`}>
+                                {stMeta.label}
+                              </span>
+                            </td>
+                            <td className="py-3 whitespace-nowrap">
+                              <div className="flex items-center gap-1.5">
+                                {a.status === 'open' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleAllocationAction(a.id, 'pause')}
+                                    className="min-h-[32px] inline-flex items-center gap-1 rounded-lg border border-amber-300 dark:border-amber-800 px-2.5 text-xs font-semibold text-amber-800 dark:text-amber-300 cursor-pointer"
+                                  >
+                                    <Pause className="h-3 w-3" />
+                                    إيقاف مؤقت
+                                  </button>
+                                )}
+                                {(a.status === 'paused' || a.status === 'emergency_stopped') && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleAllocationAction(a.id, 'resume')}
+                                    className="min-h-[32px] inline-flex items-center gap-1 rounded-lg bg-[#0D6E6E] px-2.5 text-xs font-semibold text-white cursor-pointer"
+                                  >
+                                    <Play className="h-3 w-3" />
+                                    استئناف
+                                  </button>
+                                )}
+                                {(a.status === 'open' || a.status === 'paused') && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleAllocationAction(a.id, 'emergency-stop')}
+                                      className="min-h-[32px] inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 text-xs font-semibold text-white cursor-pointer"
+                                    >
+                                      <ShieldOff className="h-3 w-3" />
+                                      طوارئ
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleAllocationAction(a.id, 'close')}
+                                      className="min-h-[32px] rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 text-xs font-semibold cursor-pointer"
+                                    >
+                                      إغلاق
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB: REPORTS & FAIRNESS INDICATORS (matching image_bc6c1cf6.png) */}
+        {tab === 'reports' && (
+          <div className="space-y-6">
+            {/* Period & Station Selector Bar */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                loadReports(reportRangeInput, reportStationInput);
+              }}
+              className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-4 sm:p-5"
+            >
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                <div className="md:col-span-5">
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">الفترة</label>
+                  <select
+                    value={reportRangeInput}
+                    onChange={(e) => setReportRangeInput(e.target.value as 'today' | '7d' | '30d')}
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-sm"
+                  >
+                    <option value="today">اليوم</option>
+                    <option value="7d">آخر 7 أيام</option>
+                    <option value="30d">آخر 30 يوماً</option>
+                  </select>
+                </div>
+                <div className="md:col-span-3">
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">المحطة</label>
+                  <select
+                    value={reportStationInput}
+                    onChange={(e) => setReportStationInput(e.target.value)}
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 text-sm"
+                  >
+                    <option value="0">كل المحطات</option>
+                    {stations.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="md:col-span-2">
+                  <div className="text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">الفترة المحسوبة</div>
+                  <div className="min-h-[42px] flex items-center font-mono-code text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                    {reportData ? `${reportData.dateFrom} إلى ${reportData.dateTo}` : '...'}
+                  </div>
+                </div>
+                <div className="md:col-span-2">
+                  <button
+                    type="submit"
+                    disabled={reportLoading}
+                    className="w-full min-h-[42px] rounded-xl bg-[#E5A93C] hover:bg-[#d89c2e] px-4 text-sm font-bold text-[#0F242D] cursor-pointer disabled:opacity-60"
+                  >
+                    {reportLoading ? 'جاري العرض...' : 'عرض التقرير'}
+                  </button>
+                </div>
+              </div>
+            </form>
+
+            {reportData && (
+              <>
+                {/* 5 KPI Cards matching image_bc6c1cf6.png */}
+                <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+                  <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-5 text-center sm:text-right">
+                    <div className="font-mono-code text-3xl font-bold text-[#0D6E6E] dark:text-[#38BDF8] tabular-nums">
+                      {reportData.kpis.totalBookings}
+                    </div>
+                    <div className="font-display text-sm font-bold text-[#0F242D] dark:text-white mt-1.5">حجوزات الفترة</div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                      {reportData.kpis.completedBookings} اكتملت
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-5 text-center sm:text-right">
+                    <div className="font-mono-code text-3xl font-bold text-[#0D6E6E] dark:text-emerald-400 tabular-nums">
+                      {reportData.kpis.fuelingCount}
+                    </div>
+                    <div className="font-display text-sm font-bold text-[#0F242D] dark:text-white mt-1.5">عمليات تعبئة</div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                      {reportData.kpis.fueledLiters.toLocaleString('en-US')} لتر
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-5 text-center sm:text-right">
+                    <div className="font-mono-code text-3xl font-bold text-amber-700 dark:text-amber-400 tabular-nums">
+                      {reportData.kpis.noShowCount}
+                    </div>
+                    <div className="font-display text-sm font-bold text-[#0F242D] dark:text-white mt-1.5">لم يحضروا</div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                      {reportData.kpis.expiredCount} انتهت مهلتهم
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-5 text-center sm:text-right">
+                    <div className="font-mono-code text-3xl font-bold text-[#0D6E6E] dark:text-slate-200 tabular-nums">
+                      {reportData.kpis.cancelledCount}
+                    </div>
+                    <div className="font-display text-sm font-bold text-[#0F242D] dark:text-white mt-1.5">حجوزات ملغية</div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">خلال الفترة المختارة</div>
+                  </div>
+
+                  <div className="col-span-2 lg:col-span-1 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-5 text-center sm:text-right">
+                    <div className="font-mono-code text-3xl font-bold text-red-700 dark:text-red-400 tabular-nums">
+                      {reportData.kpis.complaintsCount}
+                    </div>
+                    <div className="font-display text-sm font-bold text-[#0F242D] dark:text-white mt-1.5">شكاوى واردة</div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">خلال الفترة المختارة</div>
+                  </div>
+                </div>
+
+                {/* 2-Column Breakdown: Bookings by Status + Fairness Indicator */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+                  <div className="lg:col-span-7 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-6 space-y-4">
+                    <h2 className="font-display text-lg font-bold text-[#0F242D] dark:text-white">
+                      الحجوزات حسب الحالة
+                    </h2>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-sm">
+                        <thead>
+                          <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+                            <th className="py-2.5 text-right">الحالة</th>
+                            <th className="py-2.5 text-right">العدد</th>
+                            <th className="py-2.5 text-right">النسبة</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {reportData.statusBreakdown.map((row) => (
+                            <tr key={row.status}>
+                              <td className="py-3 font-medium text-[#0F242D] dark:text-white">{row.label}</td>
+                              <td className="py-3 font-mono-code tabular-nums text-[#0F242D] dark:text-slate-200">{row.count}</td>
+                              <td className="py-3 font-mono-code tabular-nums text-slate-600 dark:text-slate-300">{row.percent}%</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  <div className="lg:col-span-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-6 space-y-5">
+                    <div>
+                      <h2 className="font-display text-lg font-bold text-[#0F242D] dark:text-white">
+                        مؤشر العدالة: سيارات ودراجات
+                      </h2>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                        يقارن توزيع لترات التعبئة الفعلي بمتوسط الحصص المخططة في الحصص المتداخلة مع الفترة. هو مؤشر مراجعة، لا حكم تلقائي على محطة.
+                      </p>
+                    </div>
+
+                    <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+                      <h3 className="font-display text-sm font-bold text-[#0F242D] dark:text-white">
+                        التوزيع الفعلي للترات
+                      </h3>
+                      {reportData.fairness.totalFueledLiters === 0 ? (
+                        <p className="text-sm text-slate-500 dark:text-slate-400 py-3">
+                          لا توجد عمليات تعبئة في الفترة لحساب التوزيع الفعلي.
+                        </p>
+                      ) : (
+                        <div className="space-y-4">
+                          <div>
+                            <div className="flex items-center justify-between text-xs mb-1.5">
+                              <span className="font-semibold text-[#0F242D] dark:text-white">السيارات (فعلي مقابل مخطط)</span>
+                              <span className="font-mono-code tabular-nums text-slate-600 dark:text-slate-300">
+                                {reportData.fairness.actualCarPercent}% فعلي ({reportData.fairness.actualCarLiters} لتر) · المخطط {reportData.fairness.plannedCarPercent}%
+                              </span>
+                            </div>
+                            <div className="h-3 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                              <div
+                                className="h-full rounded-full bg-[#0D6E6E] dark:bg-[#38BDF8]"
+                                style={{ width: `${reportData.fairness.actualCarPercent}%` }}
+                              />
+                            </div>
+                          </div>
+
+                          <div>
+                            <div className="flex items-center justify-between text-xs mb-1.5">
+                              <span className="font-semibold text-[#0F242D] dark:text-white">الدراجات النارية (فعلي مقابل مخطط)</span>
+                              <span className="font-mono-code tabular-nums text-slate-600 dark:text-slate-300">
+                                {reportData.fairness.actualMotoPercent}% فعلي ({reportData.fairness.actualMotoLiters} لتر) · المخطط {reportData.fairness.plannedMotoPercent}%
+                              </span>
+                            </div>
+                            <div className="h-3 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                              <div
+                                className="h-full rounded-full bg-[#E5A93C]"
+                                style={{ width: `${reportData.fairness.actualMotoPercent}%` }}
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* TAB: DIRECT STATION OPS */}
+        {tab === 'station_ops' && isAdmin && (
+          <div className="space-y-4">
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-4 flex flex-wrap items-center justify-between gap-3">
+              <span className="text-sm font-semibold text-[#0F242D] dark:text-white">
+                اختر المحطة لإدارتها وتشغيلها مباشرة:
+              </span>
+              <select
+                value={selectedOpsStationId}
+                onChange={(e) => setSelectedOpsStationId(Number(e.target.value))}
+                className="min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 px-3 text-sm bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white font-semibold"
+              >
+                {stations.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} — {s.city}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <StationOpsPortal
+              user={user}
+              overrideStationId={selectedOpsStationId}
+              nightMode={nightMode}
+              onToggleNightMode={onToggleNightMode}
+            />
+          </div>
+        )}
+
+        {/* TAB: BOOKINGS & GLOBAL SEARCH */}
+        {tab === 'bookings' && (
+          <div className="space-y-5">
+            {globalSearchRes && (
+              <div className="rounded-2xl border border-amber-300 dark:border-amber-800 bg-amber-50/50 dark:bg-amber-950/25 p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-display text-sm font-bold text-[#0F242D] dark:text-white">
+                    نتائج البحث الموحد عن: &ldquo;{globalSearchRes.query}&rdquo;
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGlobalSearchRes(null);
+                      setGlobalQuery('');
+                      setSearchQuery('');
+                    }}
+                    className="text-xs font-semibold text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
+                  >
+                    مسح البحث الموحد
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+                  <div className="rounded-xl bg-white dark:bg-[#102630] border border-slate-200 dark:border-slate-800 p-3.5 space-y-2">
+                    <div className="font-bold text-[#0D6E6E] dark:text-[#E5A93C]">
+                      الحجوزات ({globalSearchRes.bookings.length})
+                    </div>
+                    {globalSearchRes.bookings.length === 0 ? (
+                      <div className="text-slate-400">لا توجد حجوزات مطابقة</div>
+                    ) : (
+                      globalSearchRes.bookings.slice(0, 5).map((bk) => (
+                        <div key={String(bk.id)} className="border-t border-slate-100 dark:border-slate-800 pt-1.5">
+                          <span className="font-mono-code font-bold">{String(bk.plate_number)}</span> · {String(bk.driver_name)} ({String(bk.manual_code)})
+                        </div>
+                      ))
+                    )}
+                  </div>
+                  <div className="rounded-xl bg-white dark:bg-[#102630] border border-slate-200 dark:border-slate-800 p-3.5 space-y-2">
+                    <div className="font-bold text-[#0D6E6E] dark:text-[#E5A93C]">
+                      المستخدمون ({globalSearchRes.users.length})
+                    </div>
+                    {globalSearchRes.users.length === 0 ? (
+                      <div className="text-slate-400">لا يوجد مستخدمون مطابقون</div>
+                    ) : (
+                      globalSearchRes.users.slice(0, 5).map((u) => (
+                        <div key={u.id} className="border-t border-slate-100 dark:border-slate-800 pt-1.5 flex justify-between gap-2">
+                          <span>{u.name} ({u.phone})</span>
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setUserSearchInput(u.phone);
+                                setAppliedUserSearch(u.phone);
+                                setTab('users');
+                              }}
+                              className="text-[#0D6E6E] dark:text-[#E5A93C] font-bold cursor-pointer"
+                            >
+                              فتح
+                            </button>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                  <div className="rounded-xl bg-white dark:bg-[#102630] border border-slate-200 dark:border-slate-800 p-3.5 space-y-2">
+                    <div className="font-bold text-[#0D6E6E] dark:text-[#E5A93C]">
+                      المحطات ({globalSearchRes.stations.length})
+                    </div>
+                    {globalSearchRes.stations.length === 0 ? (
+                      <div className="text-slate-400">لا توجد محطات مطابقة</div>
+                    ) : (
+                      globalSearchRes.stations.slice(0, 5).map((st) => (
+                        <div key={st.id} className="border-t border-slate-100 dark:border-slate-800 pt-1.5 flex justify-between gap-2">
+                          <span>{st.name} ({st.code || st.city})</span>
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setStationSearchInput(st.name);
+                                setAppliedStationSearch(st.name);
+                                setTab('stations');
+                              }}
+                              className="text-[#0D6E6E] dark:text-[#E5A93C] font-bold cursor-pointer"
+                            >
+                              فتح
+                            </button>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="font-display text-base font-bold text-[#0F242D] dark:text-white flex items-center gap-2">
+                  <FileSearch className="h-4 w-4 text-[#0D6E6E] dark:text-[#E5A93C]" />
+                  سجل الحجوزات
+                </h2>
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="ابحث باللوحة أو الهاتف أو الرمز..."
+                  className="min-h-[42px] w-full sm:w-72 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3.5 text-sm"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-100 dark:bg-slate-900/60 p-1">
+                {[
+                  ['all', 'الكل'],
+                  ['waiting', 'قيد التأكيد'],
+                  ['called', 'تم النداء'],
+                  ['arrived', 'تم التحقق'],
+                  ['completed', 'مكتمل'],
+                  ['no_show', 'لم يحضر'],
+                  ['waitlisted', 'انتظار'],
+                ].map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setBookingStatusFilter(val)}
+                    className={`min-h-[36px] rounded-lg px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                      bookingStatusFilter === val
+                        ? 'bg-white dark:bg-[#102630] text-[#0F242D] dark:text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-[#0F242D] dark:hover:text-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-700 text-xs text-slate-500 dark:text-slate-400">
+                      <th className="py-2.5 text-right">الدور</th>
+                      <th className="py-2.5 text-right">اللوحة</th>
+                      <th className="py-2.5 text-right">السائق</th>
+                      <th className="py-2.5 text-right">المحطة</th>
+                      <th className="py-2.5 text-right">الرمز اليدوي</th>
+                      <th className="py-2.5 text-right">الحالة</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {filteredBookings.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                          لا توجد حجوزات مطابقة لعوامل التصفية الحالية.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredBookings.map((b) => {
+                        const rawStatus = String(b.status);
+                        const statusMeta = BOOKING_STATUS_AR[rawStatus] || {
+                          label: rawStatus,
+                          cls: 'text-slate-700 dark:text-slate-200',
+                        };
+                        return (
+                          <tr key={String(b.id)}>
+                            <td className="py-2.5 font-mono-code tabular-nums">#{String(b.queue_number)}</td>
+                            <td className="py-2.5 font-mono-code font-bold text-[#0F242D] dark:text-white">{String(b.plate_number)}</td>
+                            <td className="py-2.5">
+                              {String(b.driver_name)} <span className="text-xs text-slate-500 dark:text-slate-400">({String(b.driver_phone)})</span>
+                            </td>
+                            <td className="py-2.5">{String(b.station_name)}</td>
+                            <td className="py-2.5 font-mono-code">{String(b.manual_code)}</td>
+                            <td className={`py-2.5 font-semibold ${statusMeta.cls}`}>{statusMeta.label}</td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
               </div>
             </div>
           </div>
@@ -1196,10 +3127,10 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
                 <div>
                   <h2 className="font-display text-base font-bold text-[#0F242D] dark:text-white flex items-center gap-2">
                     <Megaphone className="h-4 w-4 text-[#D9922B]" />
-                    إصدار تعميم رسمي للشبكة
+                    إصدار تعميم رسمي وإشعار FCM
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                    يظهر فوراً كشريط عاجل في تطبيق فلاتر لدى السائقين أو موظفي المحطات ويرسل إشعاراً داخل التطبيق.
+                    يظهر فوراً في التطبيق ويرسل إشعار Push مباشرة إلى هواتف السائقين أو موظفي المحطات.
                   </p>
                 </div>
 
@@ -1256,7 +3187,7 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
                 <button
                   type="submit"
                   disabled={bcSending}
-                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#13313D] dark:bg-[#E5A93C] px-5 py-2 text-sm font-bold text-white dark:text-[#0F242D] disabled:opacity-50 cursor-pointer"
+                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#0D6E6E] hover:bg-[#095959] px-5 py-2 text-sm font-bold text-white disabled:opacity-50 cursor-pointer"
                 >
                   <Send className="h-4 w-4" />
                   <span>{bcSending ? 'جاري النشر...' : 'اعتماد وبث التعميم الآن'}</span>
@@ -1277,7 +3208,7 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
                           <div className="flex flex-wrap items-center gap-2">
                             <span
                               className={`text-xs font-bold ${
-                                b.severity === 'urgent' ? 'text-red-700 dark:text-red-400' : 'text-[#13313D] dark:text-[#E5A93C]'
+                                b.severity === 'urgent' ? 'text-red-700 dark:text-red-400' : 'text-[#0D6E6E] dark:text-[#E5A93C]'
                               }`}
                             >
                               {b.severity === 'urgent' ? 'عاجل' : 'توجيه'}
@@ -1310,469 +3241,133 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
           </div>
         )}
 
-        {/* TAB: STATIONS & USERS */}
-        {tab === 'stations_users' && isAdmin && (
-          <div className="space-y-6">
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <form onSubmit={handleCreateStation} className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-5 space-y-3">
-                <h2 className="font-display text-base font-bold text-[#0F242D] dark:text-white flex items-center gap-2">
-                  <Building2 className="h-4 w-4 text-[#13313D] dark:text-[#E5A93C]" />
-                  إضافة واعتماد محطة جديدة
-                </h2>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <input
-                    type="text"
-                    required
-                    value={stName}
-                    onChange={(e) => setStName(e.target.value)}
-                    placeholder="اسم المحطة"
-                    className="min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm"
-                  />
-                  <input
-                    type="text"
-                    required
-                    value={stCity}
-                    onChange={(e) => setStCity(e.target.value)}
-                    placeholder="المدينة (صنعاء / عدن / تعز...)"
-                    className="min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm"
-                  />
-                  <input
-                    type="text"
-                    value={stArea}
-                    onChange={(e) => setStArea(e.target.value)}
-                    placeholder="المديرية / المنطقة"
-                    className="min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm"
-                  />
-                  <input
-                    type="text"
-                    value={stAddress}
-                    onChange={(e) => setStAddress(e.target.value)}
-                    placeholder="العنوان"
-                    className="min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  className="min-h-[42px] rounded-xl bg-[#13313D] dark:bg-[#D9922B] px-5 py-2 text-sm font-semibold text-white dark:text-[#0F242D] cursor-pointer"
-                >
-                  اعتماد المحطة
-                </button>
-              </form>
-
-              <form onSubmit={handleCreateUser} className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-5 space-y-3">
-                <h2 className="font-display text-base font-bold text-[#0F242D] dark:text-white flex items-center gap-2">
-                  <Users className="h-4 w-4 text-[#13313D] dark:text-[#E5A93C]" />
-                  إنشاء حساب موظف محطة / مدير / دعم
-                </h2>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <input
-                    type="text"
-                    required
-                    value={uName}
-                    onChange={(e) => setUName(e.target.value)}
-                    placeholder="الاسم"
-                    className="min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm"
-                  />
-                  <input
-                    type="tel"
-                    required
-                    dir="ltr"
-                    value={uPhone}
-                    onChange={(e) => setUPhone(e.target.value)}
-                    placeholder="رقم الهاتف"
-                    className="min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm font-mono-code text-right"
-                  />
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    value={uPass}
-                    onChange={(e) => setUPass(e.target.value)}
-                    placeholder="كلمة المرور (6+ أحرف)"
-                    className="min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm"
-                  />
-                  <select
-                    value={uRole}
-                    onChange={(e) => setURole(e.target.value as typeof uRole)}
-                    className="min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 px-3 text-sm bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white"
-                  >
-                    <option value="station_manager">مدير محطة</option>
-                    <option value="station_staff">موظف محطة</option>
-                    <option value="support">دعم ومراجع شكاوى</option>
-                    <option value="driver">سائق</option>
-                    <option value="admin">إدارة نظام</option>
-                  </select>
-                </div>
-                {(uRole === 'station_manager' || uRole === 'station_staff') && (
-                  <select
-                    value={uStationId}
-                    onChange={(e) => setUStationId(e.target.value)}
-                    className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 px-3 text-sm bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white"
-                  >
-                    {stations.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        ربط بمحطة: {s.name} ({s.city})
-                      </option>
-                    ))}
-                  </select>
-                )}
-                <button
-                  type="submit"
-                  className="min-h-[42px] rounded-xl bg-[#13313D] dark:bg-[#D9922B] px-5 py-2 text-sm font-semibold text-white dark:text-[#0F242D] cursor-pointer"
-                >
-                  إنشاء الحساب
-                </button>
-              </form>
-            </div>
-
-            {/* Stations List */}
-            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-5">
-              <h2 className="font-display text-base font-bold text-[#0F242D] dark:text-white mb-3">المحطات المسجلة</h2>
-              <div className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
-                {stations.map((s) => (
-                  <div key={s.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <div className="font-semibold text-[#0F242D] dark:text-white">
-                        {s.name} · {s.city} ({s.area})
-                      </div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400">{s.address}</div>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`text-xs font-semibold ${
-                          s.status === 'active' ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-700 dark:text-red-400'
-                        }`}
-                      >
-                        {s.status === 'active' ? 'معتمدة' : s.status === 'pending' ? 'بانتظار الاعتماد' : 'موقوفة'}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedOpsStationId(s.id);
-                          setTab('station_ops');
-                        }}
-                        className="min-h-[36px] rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1 text-xs font-semibold text-[#0F242D] dark:text-slate-200 cursor-pointer"
-                      >
-                        تشغيل مباشر
-                      </button>
-                      {s.status === 'active' ? (
-                        <button
-                          type="button"
-                          onClick={() => handleToggleStation(s.id, 'suspended')}
-                          className="min-h-[36px] rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/50 px-3 py-1 text-xs font-semibold text-red-800 dark:text-red-300 cursor-pointer"
-                        >
-                          إيقاف
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => handleToggleStation(s.id, 'active')}
-                          className="min-h-[36px] rounded-lg bg-emerald-700 px-3 py-1 text-xs font-semibold text-white cursor-pointer"
-                        >
-                          تفعيل
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Users & Priority Vehicles */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-5 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="font-display text-base font-bold text-[#0F242D] dark:text-white">
-                    الحسابات ({filteredUsers.length})
-                  </h2>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={userSearch}
-                      onChange={(e) => setUserSearch(e.target.value)}
-                      placeholder="بحث بالاسم أو الهاتف..."
-                      className="min-h-[36px] w-40 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs px-2.5"
-                    />
-                    <select
-                      value={roleFilter}
-                      onChange={(e) => setRoleFilter(e.target.value)}
-                      className="min-h-[36px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs px-2"
-                    >
-                      <option value="all">كل الأدوار</option>
-                      <option value="station_manager">مديرو المحطات</option>
-                      <option value="station_staff">موظفو المحطات</option>
-                      <option value="driver">السائقون</option>
-                      <option value="support">الدعم</option>
-                    </select>
-                  </div>
-                </div>
-                <div className="divide-y divide-slate-100 dark:divide-slate-800 text-sm max-h-80 overflow-y-auto">
-                  {filteredUsers.map((u) => (
-                    <div key={u.id} className="py-2.5 flex items-center justify-between gap-2">
-                      <div>
-                        <div className="font-semibold text-[#0F242D] dark:text-white">
-                          {u.name} <span className="font-mono-code text-xs text-slate-500 dark:text-slate-400">({u.phone})</span>
-                        </div>
-                        <div className="text-xs text-slate-500 dark:text-slate-400">
-                          {ROLE_AR[u.role] || u.role} {u.station_name ? `· ${u.station_name}` : ''}
-                        </div>
-                      </div>
-                      {u.id !== user.id && (
-                        <button
-                          type="button"
-                          onClick={() => handleToggleUserStatus(u.id, u.status === 'suspended' ? 'active' : 'suspended')}
-                          className={`min-h-[34px] rounded-lg px-2.5 py-1 text-xs font-semibold cursor-pointer ${
-                            u.status === 'suspended'
-                              ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900'
-                              : 'bg-red-50 dark:bg-red-950/50 text-red-800 dark:text-red-300 border border-red-200 dark:border-red-900'
-                          }`}
-                        >
-                          {u.status === 'suspended' ? 'تفعيل' : 'إيقاف'}
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-5">
-                <h2 className="font-display text-base font-bold text-[#0F242D] dark:text-white mb-3">
-                  المركبات وأولوية الطوارئ الموثقة (5%)
-                </h2>
-                <div className="divide-y divide-slate-100 dark:divide-slate-800 text-sm max-h-80 overflow-y-auto">
-                  {vehiclesList.length === 0 ? (
-                    <p className="text-slate-500 dark:text-slate-400">لا توجد مركبات مسجلة بعد.</p>
-                  ) : (
-                    vehiclesList.map((v) => (
-                      <div key={v.id} className="py-2.5 flex items-center justify-between gap-2">
-                        <div>
-                          <div className="font-mono-code font-bold text-[#0F242D] dark:text-white">{v.plate_number}</div>
-                          <div className="text-xs text-slate-500 dark:text-slate-400">
-                            {v.owner_name} · {v.type === 'car' ? 'سيارة' : 'دراجة'} ·{' '}
-                            {v.fuel_type === 'petrol' ? 'بترول' : 'ديزل'}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleTogglePriority(v.id, v.priority_flag)}
-                          className={`min-h-[34px] rounded-lg px-2.5 py-1 text-xs font-semibold cursor-pointer ${
-                            v.priority_flag === 1
-                              ? 'bg-[#D9922B] text-[#0F242D]'
-                              : 'border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                          }`}
-                        >
-                          {v.priority_flag === 1 ? 'طوارئ موثقة ✓' : 'منح صفة طوارئ'}
-                        </button>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* TAB: DIRECT STATION OPS */}
-        {tab === 'station_ops' && isAdmin && (
-          <div className="space-y-4">
-            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-4 flex flex-wrap items-center justify-between gap-3">
-              <span className="text-sm font-semibold text-[#0F242D] dark:text-white">
-                اختر المحطة لإدارتها وتشغيلها مباشرة:
-              </span>
-              <select
-                value={selectedOpsStationId}
-                onChange={(e) => setSelectedOpsStationId(Number(e.target.value))}
-                className="min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 px-3 text-sm bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white font-semibold"
-              >
-                {stations.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} — {s.city}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <StationOpsPortal
-              user={user}
-              overrideStationId={selectedOpsStationId}
-              nightMode={nightMode}
-              onToggleNightMode={onToggleNightMode}
-            />
-          </div>
-        )}
-
-        {/* TAB: BOOKINGS SEARCH */}
-        {tab === 'bookings' && (
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="font-display text-base font-bold text-[#0F242D] dark:text-white flex items-center gap-2">
-                <FileSearch className="h-4 w-4 text-[#13313D] dark:text-[#E5A93C]" />
-                البحث برقم اللوحة أو الهاتف أو رمز الحجز
-              </h2>
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="ابحث باللوحة أو الهاتف أو الرمز..."
-                className="min-h-[42px] w-full sm:w-72 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3.5 text-sm"
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-100 dark:bg-slate-900/60 p-1">
-              {[
-                ['all', 'الكل'],
-                ['booked', 'محجوز'],
-                ['called', 'تم النداء'],
-                ['arrived', 'تم التحقق'],
-                ['completed', 'مكتمل'],
-                ['no_show', 'تغيب'],
-                ['waitlisted', 'انتظار'],
-              ].map(([val, label]) => (
-                <button
-                  key={val}
-                  type="button"
-                  onClick={() => setBookingStatusFilter(val)}
-                  className={`min-h-[36px] rounded-lg px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                    bookingStatusFilter === val
-                      ? 'bg-white dark:bg-[#102630] text-[#0F242D] dark:text-white shadow-sm'
-                      : 'text-slate-600 dark:text-slate-300 hover:text-[#0F242D] dark:hover:text-white'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-700 text-xs text-slate-500 dark:text-slate-400">
-                    <th className="py-2 text-right">الدور</th>
-                    <th className="py-2 text-right">اللوحة</th>
-                    <th className="py-2 text-right">السائق</th>
-                    <th className="py-2 text-right">المحطة</th>
-                    <th className="py-2 text-right">الرمز اليدوي</th>
-                    <th className="py-2 text-right">الحالة</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {filteredBookings.length === 0 ? (
-                    <tr>
-                      <td colSpan={6} className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
-                        لا توجد حجوزات مطابقة لعوامل التصفية الحالية.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredBookings.map((b) => {
-                      const rawStatus = String(b.status);
-                      const statusMeta = BOOKING_STATUS_AR[rawStatus] || {
-                        label: rawStatus,
-                        cls: 'text-slate-700 dark:text-slate-200',
-                      };
-                      return (
-                        <tr key={String(b.id)}>
-                          <td className="py-2.5 font-mono-code tabular-nums">#{String(b.queue_number)}</td>
-                          <td className="py-2.5 font-mono-code font-bold text-[#0F242D] dark:text-white">{String(b.plate_number)}</td>
-                          <td className="py-2.5">
-                            {String(b.driver_name)} <span className="text-xs text-slate-500 dark:text-slate-400">({String(b.driver_phone)})</span>
-                          </td>
-                          <td className="py-2.5">{String(b.station_name)}</td>
-                          <td className="py-2.5 font-mono-code">{String(b.manual_code)}</td>
-                          <td className={`py-2.5 font-semibold ${statusMeta.cls}`}>{statusMeta.label}</td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-
-        {/* TAB: COMPLAINTS */}
+        {/* TAB: COMPLAINTS & EXCEPTIONS */}
         {tab === 'complaints' && (
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="font-display text-base font-bold text-[#0F242D] dark:text-white">إدارة ومراجعة الشكاوى</h2>
-                <div className="flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-900 p-1">
-                  {(
-                    [
-                      ['all', 'الكل'],
-                      ['open', 'مفتوحة'],
-                      ['resolved', 'محلولة'],
-                    ] as const
-                  ).map(([val, lbl]) => (
-                    <button
-                      key={val}
-                      type="button"
-                      onClick={() => setComplaintFilter(val)}
-                      className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer ${
-                        complaintFilter === val
-                          ? 'bg-white dark:bg-[#102630] text-[#0F242D] dark:text-white shadow-sm'
-                          : 'text-slate-600 dark:text-slate-400'
-                      }`}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <button
-                type="button"
-                disabled={exportingType !== null}
-                onClick={() => handleExportCsv('complaints')}
-                className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-[#0F242D] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                <Download className="h-3.5 w-3.5" />
-                تصدير CSV
-              </button>
-            </div>
-            {filteredComplaints.length === 0 ? (
-              <p className="text-sm text-slate-500 dark:text-slate-400">لا توجد شكاوى في هذا التصنيف.</p>
-            ) : (
-              <div className="divide-y divide-slate-100 dark:divide-slate-800 space-y-4">
-                {filteredComplaints.map((c) => (
-                  <div key={c.id} className="pt-4 first:pt-0 space-y-2">
-                    <div className="flex flex-wrap items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                      <span>
-                        {c.driver_name} ({c.driver_phone}) · {c.station_name || 'عامة'}
-                      </span>
-                      <span
-                        className={`font-semibold ${
-                          c.status === 'resolved' ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-300'
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <div className="lg:col-span-7 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-display text-base font-bold text-[#0F242D] dark:text-white">الشكاوى الواردة</h2>
+                  <div className="flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-900 p-1">
+                    {(
+                      [
+                        ['all', 'الكل'],
+                        ['open', 'مفتوحة'],
+                        ['resolved', 'محلولة'],
+                      ] as const
+                    ).map(([val, lbl]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => setComplaintFilter(val)}
+                        className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer ${
+                          complaintFilter === val
+                            ? 'bg-white dark:bg-[#102630] text-[#0F242D] dark:text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-400'
                         }`}
                       >
-                        {c.status === 'resolved' ? 'تم الحل ✓' : c.status === 'in_review' ? 'قيد المراجعة' : 'مفتوحة'}
-                      </span>
-                    </div>
-                    <p className="text-sm text-slate-800 dark:text-slate-200">{c.message}</p>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <input
-                        type="text"
-                        value={replyDrafts[c.id] ?? c.reply ?? ''}
-                        onChange={(e) => setReplyDrafts((d) => ({ ...d, [c.id]: e.target.value }))}
-                        placeholder="اكتب الرد الرسمي..."
-                        className="flex-1 min-h-[40px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleUpdateComplaint(c.id, 'in_review')}
-                        className="min-h-[40px] rounded-xl border border-slate-300 dark:border-slate-700 px-3 text-xs font-semibold text-[#0F242D] dark:text-slate-200 cursor-pointer"
-                      >
-                        قيد المراجعة
+                        {lbl}
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => handleUpdateComplaint(c.id, 'resolved')}
-                        className="min-h-[40px] rounded-xl bg-emerald-700 px-3 text-xs font-semibold text-white cursor-pointer"
-                      >
-                        رد وإغلاق
-                      </button>
-                    </div>
+                    ))}
                   </div>
-                ))}
+                </div>
+                <button
+                  type="button"
+                  disabled={exportingType !== null}
+                  onClick={() => handleExportCsv('complaints')}
+                  className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-[#0F242D] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  تصدير CSV
+                </button>
               </div>
-            )}
+              {filteredComplaints.length === 0 ? (
+                <p className="text-sm text-slate-500 dark:text-slate-400 py-4">لا توجد شكاوى في هذا التصنيف.</p>
+              ) : (
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 space-y-4">
+                  {filteredComplaints.map((c) => (
+                    <div key={c.id} className="pt-4 first:pt-0 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                        <span>
+                          {c.driver_name} ({c.driver_phone}) · {c.station_name || 'عامة'}
+                        </span>
+                        <span
+                          className={`font-semibold ${
+                            c.status === 'resolved' ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          {c.status === 'resolved' ? 'تم الحل ✓' : c.status === 'in_review' ? 'قيد المراجعة' : 'مفتوحة'}
+                        </span>
+                      </div>
+                      <p className="text-sm text-slate-800 dark:text-slate-200">{c.message}</p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          value={replyDrafts[c.id] ?? c.reply ?? ''}
+                          onChange={(e) => setReplyDrafts((d) => ({ ...d, [c.id]: e.target.value }))}
+                          placeholder="اكتب الرد الرسمي..."
+                          className="flex-1 min-h-[40px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateComplaint(c.id, 'in_review')}
+                          className="min-h-[40px] rounded-xl border border-slate-300 dark:border-slate-700 px-3 text-xs font-semibold text-[#0F242D] dark:text-slate-200 cursor-pointer"
+                        >
+                          قيد المراجعة
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateComplaint(c.id, 'resolved')}
+                          className="min-h-[40px] rounded-xl bg-[#0D6E6E] px-3 text-xs font-semibold text-white cursor-pointer"
+                        >
+                          رد وإغلاق
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="lg:col-span-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-5 space-y-3">
+              <div>
+                <h2 className="font-display text-base font-bold text-[#0F242D] dark:text-white">
+                  الاستثناءات اليدوية خارج الدور
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  كل تعبئة تمت خارج الطابور المجدول تُوثق باللوحة والسبب والموظف.
+                </p>
+              </div>
+              {!overview?.recentExceptions || overview.recentExceptions.length === 0 ? (
+                <p className="text-sm text-emerald-700 dark:text-emerald-400 font-medium py-3">
+                  لا توجد أي استثناءات يدوية خارج الدور حتى الآن.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-96 overflow-y-auto text-sm">
+                  {overview.recentExceptions.map((ex) => (
+                    <div key={ex.id} className="py-3 flex items-start justify-between gap-3">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono-code font-bold text-[#0F242D] dark:text-white">{ex.plate_number}</span>
+                          <span className="text-xs text-slate-500 dark:text-slate-400">
+                            · {ex.station_name} · {ex.staff_name}
+                          </span>
+                        </div>
+                        <div className="text-xs text-red-700 dark:text-red-300 mt-1">السبب: {ex.exception_reason}</div>
+                      </div>
+                      <div className="text-left shrink-0">
+                        <div className="font-mono-code font-bold text-[#0F242D] dark:text-white tabular-nums">
+                          {ex.liters} لتر
+                        </div>
+                        <div className="text-[11px] text-slate-400 tabular-nums">
+                          {formatDateTimeShort(ex.fueled_at)}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -1793,7 +3388,7 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
                 type="button"
                 disabled={stressLoading}
                 onClick={handleRunStressTest}
-                className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-[#D9922B] px-5 py-2 text-sm font-bold text-[#0F242D] hover:bg-[#c48222] disabled:opacity-50 cursor-pointer shrink-0"
+                className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-[#E5A93C] px-5 py-2 text-sm font-bold text-[#0F242D] hover:bg-[#d89c2e] disabled:opacity-50 cursor-pointer shrink-0"
               >
                 <Flame className="h-4 w-4" />
                 {stressLoading ? 'جاري تشغيل 100 طلب...' : 'تشغيل اختبار الضغط الآن'}
@@ -1816,9 +3411,7 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
                       <AlertTriangle className="h-5 w-5 text-red-600 dark:text-red-400" />
                     )}
                     <span>
-                      {stressReport.passed
-                        ? 'النتيجة: ناجح — صفر تجاوز لسعة الدفعة'
-                        : 'النتيجة: فشل في أحد شروط التزامن'}
+                      {stressReport.passed ? 'النتيجة: ناجح — صفر تجاوز لسعة الدفعة' : 'النتيجة: فشل في أحد شروط التزامن'}
                     </span>
                   </div>
                   <span className="font-mono-code text-xs font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
@@ -1871,7 +3464,7 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
 
         {/* TAB: SETTINGS */}
         {tab === 'settings' && isAdmin && (
-          <form onSubmit={handleSaveSettings} className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-5 space-y-4">
+          <form onSubmit={handleSaveSettings} className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-6 space-y-5">
             <h2 className="font-display text-base font-bold text-[#0F242D] dark:text-white">الإعدادات العامة لقواعد العمل</h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {settings.map((s) => (
@@ -1892,7 +3485,7 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
             </div>
             <button
               type="submit"
-              className="min-h-[44px] rounded-xl bg-[#13313D] dark:bg-[#D9922B] px-6 py-2 text-sm font-semibold text-white dark:text-[#0F242D] cursor-pointer"
+              className="min-h-[44px] rounded-xl bg-[#0D6E6E] hover:bg-[#095959] px-6 py-2 text-sm font-bold text-white cursor-pointer"
             >
               حفظ الإعدادات
             </button>
@@ -1927,22 +3520,22 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-slate-700 text-xs text-slate-500 dark:text-slate-400">
-                    <th className="py-2 text-right">الوقت</th>
-                    <th className="py-2 text-right">المنفذ</th>
-                    <th className="py-2 text-right">العملية</th>
-                    <th className="py-2 text-right">التفاصيل</th>
+                    <th className="py-2.5 text-right">الوقت</th>
+                    <th className="py-2.5 text-right">المنفذ</th>
+                    <th className="py-2.5 text-right">العملية</th>
+                    <th className="py-2.5 text-right">التفاصيل</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {filteredAuditLogs.map((log) => (
                     <tr key={log.id}>
                       <td className="py-2.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
-                        {new Date(log.created_at).toLocaleString('ar-YE')}
+                        {formatDateTimeShort(log.created_at)}
                       </td>
                       <td className="py-2.5 font-medium text-[#0F242D] dark:text-white">
                         {log.actor_name} <span className="text-xs text-slate-400">({ROLE_AR[log.actor_role] || log.actor_role})</span>
                       </td>
-                      <td className="py-2.5 font-mono-code text-xs text-[#13313D] dark:text-[#E5A93C]">{log.action}</td>
+                      <td className="py-2.5 font-mono-code text-xs text-[#0D6E6E] dark:text-[#E5A93C]">{log.action}</td>
                       <td className="py-2.5 text-slate-700 dark:text-slate-300">{log.details}</td>
                     </tr>
                   ))}
