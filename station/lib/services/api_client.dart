@@ -263,6 +263,14 @@ class ApiClient {
     await _request('POST', '/api/v1/notifications/read-all');
   }
 
+  Future<List<BroadcastItem>> fetchBroadcasts() async {
+    final res = await _request('GET', '/api/v1/broadcasts');
+    return (res['broadcasts'] as List<dynamic>? ?? [])
+        .whereType<Map<String, dynamic>>()
+        .map(BroadcastItem.fromJson)
+        .toList();
+  }
+
   Future<List<ComplaintItem>> fetchComplaints() async {
     final res = await _request('GET', '/api/v1/complaints');
     return (res['complaints'] as List<dynamic>? ?? [])

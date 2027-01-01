@@ -5,6 +5,7 @@ import {
   Camera,
   CheckCircle2,
   Fuel,
+  LogOut,
   Megaphone,
   Moon,
   PauseCircle,
@@ -41,9 +42,10 @@ interface StationOpsPortalProps {
   overrideStationId?: number;
   nightMode?: boolean;
   onToggleNightMode?: () => void;
+  onLogout?: () => void;
 }
 
-export function StationOpsPortal({ user, overrideStationId, nightMode, onToggleNightMode }: StationOpsPortalProps) {
+export function StationOpsPortal({ user, overrideStationId, nightMode, onToggleNightMode, onLogout }: StationOpsPortalProps) {
   const [station, setStation] = useState<{ id: number; name: string; city: string; area: string } | null>(null);
   const [activeAlloc, setActiveAlloc] = useState<Allocation | null>(null);
   const [batches, setBatches] = useState<Batch[]>([]);
@@ -476,6 +478,17 @@ export function StationOpsPortal({ user, overrideStationId, nightMode, onToggleN
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
             تحديث
           </button>
+
+          {onLogout && (
+            <button
+              type="button"
+              onClick={onLogout}
+              className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-3.5 py-2 text-xs font-semibold text-red-700 dark:text-red-300 hover:bg-red-100 cursor-pointer"
+            >
+              <LogOut className="h-4 w-4" />
+              خروج
+            </button>
+          )}
         </div>
       </div>
 

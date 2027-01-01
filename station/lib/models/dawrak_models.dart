@@ -486,6 +486,37 @@ class ComplaintItem {
   }
 }
 
+class BroadcastItem {
+  final int id;
+  final String title;
+  final String message;
+  final String audience;
+  final String severity;
+  final String createdAt;
+
+  const BroadcastItem({
+    required this.id,
+    required this.title,
+    required this.message,
+    required this.audience,
+    required this.severity,
+    required this.createdAt,
+  });
+
+  bool get isUrgent => severity == 'urgent';
+
+  factory BroadcastItem.fromJson(Map<String, dynamic> json) {
+    return BroadcastItem(
+      id: _asInt(json['id']),
+      title: (json['title'] ?? '').toString(),
+      message: (json['message'] ?? '').toString(),
+      audience: (json['audience'] ?? 'all').toString(),
+      severity: (json['severity'] ?? 'info').toString(),
+      createdAt: (json['created_at'] ?? '').toString(),
+    );
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Station Operations Models
 // ---------------------------------------------------------------------------

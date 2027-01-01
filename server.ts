@@ -6,6 +6,7 @@ import express from 'express';
 import type { Request, Response } from 'express';
 import { createServer as createViteServer } from 'vite';
 import {
+  createNotification,
   dbAll,
   dbGet,
   dbInfo,
@@ -584,6 +585,35 @@ app.post('/api/v1/notifications/read-all', requireAuth, async (req: AuthedReques
   }
 });
 
+app.get('/api/v1/broadcasts', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const role = req.user!.role;
+    const rows = await dbAll<{
+      id: number;
+      title: string;
+      message: string;
+      audience: string;
+      severity: string;
+      created_at: string;
+    }>(
+      `SELECT id, title, message, audience, severity, created_at
+       FROM broadcasts
+       WHERE active = 1
+       ORDER BY id DESC
+       LIMIT 10`
+    );
+    const filtered = rows.filter((b) => {
+      if (b.audience === 'all' || role === 'admin' || role === 'support') return true;
+      if (b.audience === 'drivers') return role === 'driver';
+      if (b.audience === 'stations') return role === 'station_staff' || role === 'station_manager';
+      return true;
+    });
+    res.json({ ok: true, broadcasts: filtered });
+  } catch (err) {
+    handleRouteError(res, err);
+  }
+});
+
 app.get('/api/v1/complaints', requireAuth, async (req: AuthedRequest, res: Response) => {
   try {
     const rows = await dbAll(
@@ -1035,18 +1065,163 @@ app.get('/api/v1/admin/overview', requireAuth, requireRoles('admin', 'support'),
        LIMIT 10`
     );
 
-    const stationSummaries = await dbAll(
+    const stationSummaries = await dbAll<{
+      id: number;
+      name: string;
+      city: string;
+      status: string;
+      open_allocs: number;
+      emergency_stopped_count: number;
+      allocated_liters: number;
+      remaining_liters: number;
+      petrol_remaining: number;
+      diesel_remaining: number;
+      regular_liters: number;
+      emergency_liters: number;
+      exception_liters: number;
+      fueled_liters: number;
+      exceptions_count: number;
+      completed_fills: number;
+      no_show_count: number;
+      active_waiting_count: number;
+    }>(
       `SELECT s.id, s.name, s.city, s.status,
               (SELECT COUNT(*) FROM fuel_allocations fa WHERE fa.station_id = s.id AND fa.status = 'open') as open_allocs,
+              (SELECT COUNT(*) FROM fuel_allocations fa WHERE fa.station_id = s.id AND fa.status = 'emergency_stopped') as emergency_stopped_count,
               (SELECT COALESCE(SUM(fa.total_liters), 0) FROM fuel_allocations fa WHERE fa.station_id = s.id) as allocated_liters,
               (SELECT COALESCE(SUM(fa.remaining_liters), 0) FROM fuel_allocations fa WHERE fa.station_id = s.id) as remaining_liters,
+              (SELECT COALESCE(SUM(fa.remaining_liters), 0) FROM fuel_allocations fa WHERE fa.station_id = s.id AND fa.fuel_type = 'petrol' AND fa.status IN ('open', 'paused')) as petrol_remaining,
+              (SELECT COALESCE(SUM(fa.remaining_liters), 0) FROM fuel_allocations fa WHERE fa.station_id = s.id AND fa.fuel_type = 'diesel' AND fa.status IN ('open', 'paused')) as diesel_remaining,
               (SELECT COALESCE(ROUND(SUM(fr.liters), 1), 0) FROM fueling_records fr WHERE fr.station_id = s.id AND fr.is_emergency_priority = 0 AND fr.is_manual_exception = 0) as regular_liters,
               (SELECT COALESCE(ROUND(SUM(fr.liters), 1), 0) FROM fueling_records fr WHERE fr.station_id = s.id AND fr.is_emergency_priority = 1) as emergency_liters,
               (SELECT COALESCE(ROUND(SUM(fr.liters), 1), 0) FROM fueling_records fr WHERE fr.station_id = s.id AND fr.is_manual_exception = 1) as exception_liters,
               (SELECT COALESCE(ROUND(SUM(fr.liters), 1), 0) FROM fueling_records fr WHERE fr.station_id = s.id) as fueled_liters,
-              (SELECT COUNT(*) FROM fueling_records fr WHERE fr.station_id = s.id AND fr.is_manual_exception = 1) as exceptions_count
+              (SELECT COUNT(*) FROM fueling_records fr WHERE fr.station_id = s.id AND fr.is_manual_exception = 1) as exceptions_count,
+              (SELECT COUNT(*) FROM fueling_records fr WHERE fr.station_id = s.id) as completed_fills,
+              (SELECT COUNT(*) FROM bookings bk JOIN fuel_allocations fa2 ON fa2.id = bk.allocation_id WHERE fa2.station_id = s.id AND bk.status = 'no_show') as no_show_count,
+              (SELECT COUNT(*) FROM bookings bk JOIN fuel_allocations fa3 ON fa3.id = bk.allocation_id WHERE fa3.station_id = s.id AND bk.status IN ('booked', 'called', 'arrived', 'waitlisted')) as active_waiting_count
        FROM stations s ORDER BY s.id ASC`
     );
+
+    const fuelBreakdown = {
+      petrolAllocated: await getCount(`SELECT COALESCE(ROUND(SUM(total_liters), 1), 0) as c FROM fuel_allocations WHERE fuel_type = 'petrol'`),
+      dieselAllocated: await getCount(`SELECT COALESCE(ROUND(SUM(total_liters), 1), 0) as c FROM fuel_allocations WHERE fuel_type = 'diesel'`),
+      petrolLiters: await getCount(
+        `SELECT COALESCE(ROUND(SUM(fr.liters), 1), 0) as c
+         FROM fueling_records fr
+         JOIN fuel_allocations fa ON fa.id = fr.allocation_id
+         WHERE fa.fuel_type = 'petrol'`
+      ),
+      dieselLiters: await getCount(
+        `SELECT COALESCE(ROUND(SUM(fr.liters), 1), 0) as c
+         FROM fueling_records fr
+         JOIN fuel_allocations fa ON fa.id = fr.allocation_id
+         WHERE fa.fuel_type = 'diesel'`
+      ),
+    };
+
+    const cutoffIso = new Date(Date.now() - 12 * 60 * 60 * 1000).toISOString();
+    const recentRecords = await dbAll<{
+      liters: number;
+      is_manual_exception: number;
+      is_emergency_priority: number;
+      fueled_at: string;
+    }>(
+      `SELECT liters, is_manual_exception, is_emergency_priority, fueled_at
+       FROM fueling_records
+       WHERE fueled_at >= ?
+       ORDER BY id DESC
+       LIMIT 2000`,
+      cutoffIso
+    );
+
+    const nowMs = Date.now();
+    const hourlyBuckets = Array.from({ length: 12 }, (_, idx) => {
+      const slotMs = nowMs - (11 - idx) * 60 * 60 * 1000;
+      const d = new Date(slotMs);
+      const bucketKey = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}T${String(d.getUTCHours()).padStart(2, '0')}`;
+      const hourLabel = `${String(d.getHours()).padStart(2, '0')}:00`;
+      return {
+        bucketKey,
+        hourLabel,
+        liters: 0,
+        regularLiters: 0,
+        emergencyLiters: 0,
+        exceptionLiters: 0,
+        fills: 0,
+      };
+    });
+    const bucketMap = new Map(hourlyBuckets.map((b) => [b.bucketKey, b]));
+    for (const rec of recentRecords) {
+      const parsed = new Date(rec.fueled_at);
+      if (Number.isNaN(parsed.getTime())) continue;
+      const key = `${parsed.getUTCFullYear()}-${String(parsed.getUTCMonth() + 1).padStart(2, '0')}-${String(parsed.getUTCDate()).padStart(2, '0')}T${String(parsed.getUTCHours()).padStart(2, '0')}`;
+      const bucket = bucketMap.get(key);
+      if (!bucket) continue;
+      const l = Number(rec.liters || 0);
+      bucket.liters = Math.round((bucket.liters + l) * 10) / 10;
+      bucket.fills += 1;
+      if (Number(rec.is_manual_exception) === 1) {
+        bucket.exceptionLiters = Math.round((bucket.exceptionLiters + l) * 10) / 10;
+      } else if (Number(rec.is_emergency_priority) === 1) {
+        bucket.emergencyLiters = Math.round((bucket.emergencyLiters + l) * 10) / 10;
+      } else {
+        bucket.regularLiters = Math.round((bucket.regularLiters + l) * 10) / 10;
+      }
+    }
+
+    const overdueBatches = await getCount(
+      `SELECT COUNT(*) as c FROM batches WHERE status = 'called' AND grace_ends_at IS NOT NULL AND grace_ends_at < '${new Date().toISOString()}'`
+    );
+
+    const anomalies: Array<{
+      id: string;
+      level: 'high' | 'medium';
+      title: string;
+      detail: string;
+      targetTab: 'overview' | 'stations_users' | 'complaints' | 'bookings';
+    }> = [];
+
+    for (const s of stationSummaries) {
+      if (Number(s.emergency_stopped_count) > 0) {
+        anomalies.push({
+          id: `emg-${s.id}`,
+          level: 'high',
+          title: `إيقاف طارئ نشط في ${s.name}`,
+          detail: `توقفت الحصة مؤقتاً في ${s.name} (${s.city}) — يلزم مراجعة السبب أو إعادة التشغيل.`,
+          targetTab: 'stations_users',
+        });
+      }
+      if (Number(s.exceptions_count) > 0) {
+        anomalies.push({
+          id: `exc-${s.id}`,
+          level: Number(s.exceptions_count) >= 3 ? 'high' : 'medium',
+          title: `${s.exceptions_count} تعبئة استثنائية خارج الدور في ${s.name}`,
+          detail: `إجمالي ${s.exception_liters} لتر صُرفت خارج الطابور المجدول — راجع الأسباب في سجل الاستثناءات.`,
+          targetTab: 'overview',
+        });
+      }
+    }
+
+    if (overdueBatches > 0) {
+      anomalies.push({
+        id: 'overdue-batches',
+        level: 'medium',
+        title: `${overdueBatches} دفعة تجاوزت مهلة الوصول`,
+        detail: 'يُنصح بتشغيل دورة المجدول لتحويل المتأخرين إلى غياب وفتح المقاعد لقائمة الانتظار.',
+        targetTab: 'overview',
+      });
+    }
+
+    if (counts.openComplaints > 0) {
+      anomalies.push({
+        id: 'open-complaints',
+        level: counts.openComplaints >= 3 ? 'high' : 'medium',
+        title: `${counts.openComplaints} شكوى مفتوحة بانتظار المراجعة`,
+        detail: 'معالجة شكاوى السائقين سريعاً يرفع ثقة المستفيدين ويوضح التزام المحطات.',
+        targetTab: 'complaints',
+      });
+    }
 
     const recentExceptions = await dbAll(
       `SELECT fr.id, fr.plate_number, fr.liters, fr.exception_reason, fr.fueled_at,
@@ -1058,14 +1233,90 @@ app.get('/api/v1/admin/overview', requireAuth, requireRoles('admin', 'support'),
        ORDER BY fr.id DESC LIMIT 20`
     );
 
+    const broadcasts = await dbAll(
+      `SELECT b.id, b.title, b.message, b.audience, b.severity, b.active, b.created_at, u.name as creator_name
+       FROM broadcasts b
+       LEFT JOIN users u ON u.id = b.created_by
+       ORDER BY b.id DESC LIMIT 8`
+    );
+
     res.json({
       ok: true,
       counts,
       peakBatch,
+      fuelBreakdown,
+      hourlyActivity: hourlyBuckets,
+      anomalies,
       repeatPlates,
       stationSummaries,
       recentExceptions,
+      broadcasts,
     });
+  } catch (err) {
+    handleRouteError(res, err);
+  }
+});
+
+app.post('/api/v1/admin/broadcast', requireAuth, requireRoles('admin'), async (req: AuthedRequest, res: Response) => {
+  try {
+    const { title, message, audience, severity } = req.body ?? {};
+    if (typeof title !== 'string' || title.trim().length < 3 || typeof message !== 'string' || message.trim().length < 5) {
+      throw new DomainError(400, 'INVALID_BROADCAST', 'يرجى إدخال عنوان التعميم ونص الرسالة بشكل واضح.');
+    }
+    const validAudience = audience === 'drivers' || audience === 'stations' ? audience : 'all';
+    const validSeverity = severity === 'urgent' ? 'urgent' : 'info';
+    const nowIso = new Date().toISOString();
+
+    const insertRes = await dbRun(
+      `INSERT INTO broadcasts (title, message, audience, severity, active, created_by, created_at)
+       VALUES (?, ?, ?, ?, 1, ?, ?)`,
+      title.trim(),
+      message.trim(),
+      validAudience,
+      validSeverity,
+      req.user!.id,
+      nowIso
+    );
+
+    const roleCondition =
+      validAudience === 'drivers'
+        ? `role = 'driver'`
+        : validAudience === 'stations'
+          ? `role IN ('station_staff', 'station_manager')`
+          : `role IN ('driver', 'station_staff', 'station_manager')`;
+    const targetUsers = await dbAll<{ id: number }>(
+      `SELECT id FROM users WHERE status = 'active' AND ${roleCondition} LIMIT 500`
+    );
+    for (const u of targetUsers) {
+      await createNotification({
+        userId: u.id,
+        type: validSeverity === 'urgent' ? 'official_urgent' : 'official_broadcast',
+        title: `تعميم رسمي: ${title.trim()}`,
+        body: message.trim(),
+      });
+    }
+
+    await writeAuditLog({
+      actorId: req.user!.id,
+      actorName: req.user!.name,
+      actorRole: req.user!.role,
+      action: 'PUBLISH_BROADCAST',
+      entity: 'broadcast',
+      entityId: insertRes.lastInsertRowid,
+      details: `نشر تعميم (${validAudience}/${validSeverity}): ${title.trim()}`,
+    });
+
+    res.status(201).json({ ok: true, id: insertRes.lastInsertRowid, notifiedCount: targetUsers.length });
+  } catch (err) {
+    handleRouteError(res, err);
+  }
+});
+
+app.patch('/api/v1/admin/broadcast/:id/deactivate', requireAuth, requireRoles('admin'), async (req: AuthedRequest, res: Response) => {
+  try {
+    const id = Number(req.params.id);
+    await dbRun(`UPDATE broadcasts SET active = 0 WHERE id = ?`, id);
+    res.json({ ok: true });
   } catch (err) {
     handleRouteError(res, err);
   }

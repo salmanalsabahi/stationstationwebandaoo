@@ -6,10 +6,13 @@ import {
   Clock,
   Fuel,
   History,
+  LogOut,
   MapPin,
   MessageSquareWarning,
+  Moon,
   RefreshCw,
   ShieldAlert,
+  Sun,
   Trash2,
   WifiOff,
   XCircle,
@@ -34,9 +37,10 @@ import { QrDisplay } from './QrDisplay';
 
 interface DriverPortalProps {
   user: AuthUser;
+  nightMode?: boolean;
+  onToggleNightMode?: () => void;
+  onLogout?: () => void;
 }
-
-type DriverTab = 'my_booking' | 'stations' | 'vehicles' | 'history';
 
 const STATUS_META: Record<
   string,
@@ -72,8 +76,8 @@ const STATUS_META: Record<
   },
 };
 
-export function DriverPortal({ user }: DriverPortalProps) {
-  const [tab, setTab] = useState<DriverTab>('my_booking');
+export function DriverPortal({ user, nightMode, onToggleNightMode, onLogout }: DriverPortalProps) {
+  const [tab, setTab] = useState<'my_booking' | 'stations' | 'vehicles' | 'history'>('my_booking');
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [stations, setStations] = useState<PublicStation[]>([]);
   const [rules, setRules] = useState<PublicBookingRules | null>(null);
@@ -326,6 +330,25 @@ export function DriverPortal({ user }: DriverPortalProps) {
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
             تحديث الحالة
           </button>
+          {onToggleNightMode && (
+            <button
+              type="button"
+              onClick={onToggleNightMode}
+              className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#102630] px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              {nightMode ? <Sun className="h-4 w-4 text-[#E5A93C]" /> : <Moon className="h-4 w-4" />}
+            </button>
+          )}
+          {onLogout && (
+            <button
+              type="button"
+              onClick={onLogout}
+              className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs font-semibold text-red-700 dark:text-red-300 hover:bg-red-100 cursor-pointer"
+            >
+              <LogOut className="h-4 w-4" />
+              خروج
+            </button>
+          )}
         </div>
       </div>
 

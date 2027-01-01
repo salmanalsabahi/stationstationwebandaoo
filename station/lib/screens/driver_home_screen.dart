@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:uuid/uuid.dart';
 import '../models/dawrak_models.dart';
@@ -35,6 +36,9 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
   String? _error;
 
   BookingDetail? _activeBooking;
+  String? _previousBookingStatus;
+  String? _previousAllocationStatus;
+
   List<BookingHistoryItem> _history = [];
   List<Vehicle> _vehicles = [];
   int? _selectedVehicleId;
@@ -43,9 +47,15 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
   List<AppNotification> _notifications = [];
   int _unreadCount = 0;
   List<ComplaintItem> _complaints = [];
+  List<BroadcastItem> _broadcasts = [];
+  final Set<int> _dismissedBroadcastIds = {};
   bool _showComplaintsSection = false;
 
+  String? _selectedCity;
+  bool _onlyImmediateAvailable = false;
+
   Timer? _pollTimer;
+  Timer? _tickerTimer;
 
   @override
   void initState() {
@@ -56,11 +66,22 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     _pollTimer = Timer.periodic(const Duration(seconds: 25), (_) {
       if (mounted) _refreshAll(silent: true);
     });
+    // 1-second local clock ticker for live grace countdown & vehicle cooldown timers
+    _tickerTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      final hasCalledGrace =
+          _activeBooking?.status == 'called' && (_activeBooking?.graceEndsAt?.isNotEmpty ?? false);
+      final hasCooldownVehicle = _vehicles.any((v) => v.isInCooldown);
+      if (hasCalledGrace || hasCooldownVehicle) {
+        setState(() {});
+      }
+    });
   }
 
   @override
   void dispose() {
     _pollTimer?.cancel();
+    _tickerTimer?.cancel();
     super.dispose();
   }
 
@@ -71,6 +92,8 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     if (cachedBooking != null || cachedStations.isNotEmpty) {
       setState(() {
         _activeBooking = cachedBooking;
+        _previousBookingStatus = cachedBooking?.status;
+        _previousAllocationStatus = cachedBooking?.allocationStatus;
         _stations = cachedStations;
         _rules = cachedRules;
       });
@@ -93,6 +116,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         widget.api.fetchBookingHistory(),
         widget.api.fetchNotifications(),
         widget.api.fetchComplaints(),
+        widget.api.fetchBroadcasts().catchError((_) => <BroadcastItem>[]),
       ]);
 
       final booking = results[0] as BookingDetail?;
@@ -101,10 +125,29 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
       final history = results[3] as List<BookingHistoryItem>;
       final notifData = results[4] as ({List<AppNotification> notifications, int unreadCount});
       final complaints = results[5] as List<ComplaintItem>;
+      final broadcasts = results[6] as List<BroadcastItem>;
 
       if (!mounted) return;
+
+      // Detect high-priority live transitions & fire tactile feedback
+      final prevStatus = _previousBookingStatus;
+      final prevAllocStatus = _previousAllocationStatus;
+      if (booking != null) {
+        if (prevStatus != null && prevStatus != 'called' && booking.status == 'called') {
+          HapticFeedback.heavyImpact();
+          _showMessage('تحرك الآن! تم نداء دفعتك في ${booking.stationName}');
+        } else if (prevAllocStatus != null &&
+            prevAllocStatus != 'emergency_stopped' &&
+            booking.allocationStatus == 'emergency_stopped') {
+          HapticFeedback.heavyImpact();
+          _showMessage('تنبيه إيقاف طارئ: لا تتحرك إلى المحطة الآن.', isError: true);
+        }
+      }
+
       setState(() {
         _activeBooking = booking;
+        _previousBookingStatus = booking?.status;
+        _previousAllocationStatus = booking?.allocationStatus;
         _vehicles = vehicles;
         if (_selectedVehicleId == null || !vehicles.any((v) => v.id == _selectedVehicleId)) {
           _selectedVehicleId = vehicles.isNotEmpty ? vehicles.first.id : null;
@@ -115,6 +158,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         _notifications = notifData.notifications;
         _unreadCount = notifData.unreadCount;
         _complaints = complaints;
+        _broadcasts = broadcasts;
         _offlineCacheActive = false;
         _loading = false;
         _error = null;
@@ -145,6 +189,12 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     );
   }
 
+  Future<void> _copyManualCode(String code) async {
+    await Clipboard.setData(ClipboardData(text: code));
+    await HapticFeedback.selectionClick();
+    _showMessage('تم نسخ الرمز اليدوي: $code');
+  }
+
   Future<void> _bookAtStation(PublicStation station) async {
     if (_vehicles.isEmpty) {
       _showMessage('أضف مركبتك بلوحتها أولاً قبل الحجز.', isError: true);
@@ -156,7 +206,18 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
       orElse: () => _vehicles.first,
     );
 
-    final maxLiters = vehicle.type == 'car' ? _rules.maxLitersCar : _rules.maxLitersMotorcycle;
+    if (vehicle.isInCooldown) {
+      _showMessage('هذه المركبة في فترة المنع المؤقت (${_formatCooldownRemaining(vehicle.cooldownUntil)}).',
+          isError: true);
+      return;
+    }
+
+    final lane = station.fuels
+        .cast<StationFuelLane?>()
+        .firstWhere((f) => f?.fuelType == vehicle.fuelType, orElse: () => null);
+    final maxLiters = vehicle.type == 'car'
+        ? (lane?.maxLitersCar ?? _rules.maxLitersCar)
+        : (lane?.maxLitersMotorcycle ?? _rules.maxLitersMotorcycle);
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -169,13 +230,20 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
             Text('المحطة: ${station.name}', style: const TextStyle(fontWeight: FontWeight.w700)),
             const SizedBox(height: 6),
             Text('المركبة: ${vehicle.plateNumber} (${vehicle.typeLabel} · ${vehicle.fuelLabel})'),
+            if (lane?.waitlistOnly == true) ...[
+              const SizedBox(height: 6),
+              const Text(
+                'نوع الحجز: قائمة الانتظار الذكية (ستُرقى تلقائياً عند توفر مقعد)',
+                style: TextStyle(fontWeight: FontWeight.w700, color: DawrakColors.primaryTeal),
+              ),
+            ],
             const Divider(height: 22),
             Text('• الحد الأقصى للتعبئة: $maxLiters لتر'),
             Text('• مدة السماح للوصول بعد النداء: ${_rules.gracePeriodMinutes} دقيقة'),
             Text('• فترة المنع بعد التعبئة: ${_rules.cooldownHours} ساعة'),
             const SizedBox(height: 10),
             const Text(
-              'لا تتحرك إلى المحطة بعد الحجز؛ انتظر وصول رسالة «تحرك الآن» لدفعتك.',
+              'لا تتحرك إلى المحطة بعد الحجز؛ انتظر تحول التذكرة للأخضر ورسالة «تحرك الآن».',
               style: TextStyle(fontWeight: FontWeight.w700, color: DawrakColors.amberDark),
             ),
           ],
@@ -197,8 +265,11 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         idempotencyKey: _uuid.v4(),
       );
       if (!mounted) return;
+      await HapticFeedback.mediumImpact();
       setState(() {
         _activeBooking = res.booking;
+        _previousBookingStatus = res.booking.status;
+        _previousAllocationStatus = res.booking.allocationStatus;
         _tabIndex = 0;
       });
       _showMessage(res.message);
@@ -262,6 +333,11 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Text('إضافة مركبة جديدة', style: Theme.of(ctx).textTheme.titleLarge),
+                  const SizedBox(height: 6),
+                  Text(
+                    'يرتبط الحجز برقم اللوحة الفعلية ولا يمكن تحويله لمركبة أخرى عند المحطة.',
+                    style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(fontSize: 13),
+                  ),
                   const SizedBox(height: 14),
                   TextField(
                     controller: plateCtrl,
@@ -328,6 +404,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                                 fuelType: fuelType,
                               );
                               if (ctx.mounted) Navigator.pop(ctx);
+                              await HapticFeedback.lightImpact();
                               _showMessage('تمت إضافة المركبة بنجاح.');
                               await _refreshAll();
                             } catch (e) {
@@ -336,7 +413,11 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                             }
                           },
                     child: submitting
-                        ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          )
                         : const Text('حفظ المركبة'),
                   ),
                 ],
@@ -346,6 +427,32 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         );
       },
     );
+  }
+
+  Future<void> _confirmDeleteVehicle(Vehicle vehicle) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('حذف المركبة'),
+        content: Text('هل تريد حذف المركبة ذات اللوحة (${vehicle.plateNumber}) من حسابك؟'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('تراجع')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: DawrakColors.danger),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('حذف'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await widget.api.deleteVehicle(vehicle.id);
+      _showMessage('تم حذف المركبة.');
+      await _refreshAll();
+    } catch (e) {
+      _showMessage(e.toString(), isError: true);
+    }
   }
 
   Future<void> _openSubmitComplaintSheet() async {
@@ -412,7 +519,11 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                             }
                           },
                     child: sending
-                        ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          )
                         : const Text('إرسال الشكوى'),
                   ),
                 ],
@@ -424,11 +535,30 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     );
   }
 
+  BroadcastItem? get _pinnedBroadcast {
+    return _broadcasts
+        .cast<BroadcastItem?>()
+        .firstWhere((b) => b != null && (b.isUrgent || !_dismissedBroadcastIds.contains(b.id)), orElse: () => null);
+  }
+
   @override
   Widget build(BuildContext context) {
+    final pinned = _pinnedBroadcast;
+
     return Scaffold(
       appBar: AppBar(
-        title: Text('دورك · ${widget.user.name}', overflow: TextOverflow.ellipsis),
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('دورك · ${widget.user.name}', overflow: TextOverflow.ellipsis),
+            Text(
+              _activeBooking != null
+                  ? 'حجز نشط #${_activeBooking!.queueNumber}'
+                  : '${_vehicles.length} مركبة مسجلة',
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(fontSize: 11.5),
+            ),
+          ],
+        ),
         actions: [
           IconButton(
             tooltip: 'تحديث',
@@ -474,6 +604,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
               child: Text(_error!, style: const TextStyle(color: DawrakColors.danger, fontSize: 13)),
             ),
+          if (pinned != null) _buildBroadcastBanner(pinned),
           Expanded(
             child: _loading && _activeBooking == null && _stations.isEmpty
                 ? const Center(child: CircularProgressIndicator())
@@ -532,125 +663,99 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     );
   }
 
+  Widget _buildBroadcastBanner(BroadcastItem b) {
+    final bg = b.isUrgent ? DawrakColors.danger : DawrakColors.primaryTealDark;
+    return Material(
+      color: bg,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(
+              b.isUrgent ? Icons.campaign_rounded : Icons.verified_outlined,
+              color: b.isUrgent ? Colors.white : DawrakColors.amberAccent,
+              size: 20,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '${b.isUrgent ? 'تنبيه عاجل من شركة النفط' : 'تعميم رسمي'} · ${b.title}',
+                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    b.message,
+                    style: TextStyle(color: Colors.white.withValues(alpha: 0.92), fontSize: 12.2),
+                  ),
+                ],
+              ),
+            ),
+            if (!b.isUrgent)
+              IconButton(
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                onPressed: () => setState(() => _dismissedBroadcastIds.add(b.id)),
+                icon: Icon(Icons.close, size: 17, color: Colors.white.withValues(alpha: 0.85)),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   // ---------------------------------------------------------------------------
-  // Tab 0: Active Ticket + Offline QR + 3-Step Guide
+  // Tab 0: Boarding-Pass Active Ticket + Live Grace Timer + Telemetry
   // ---------------------------------------------------------------------------
 
   Widget _buildMyTicketTab() {
     final bk = _activeBooking;
+    final completedCount = _history.where((h) => h.status == 'completed').length;
+    final readyVehicles = _vehicles.where((v) => !v.isInCooldown).length;
+
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        if (bk != null) ...[
-          _buildStatusBanner(bk),
-          const SizedBox(height: 14),
-          _buildProgressSteps(bk),
-          const SizedBox(height: 14),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                children: [
-                  Text(
-                    bk.stationName,
-                    style: Theme.of(context).textTheme.titleLarge,
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    '${bk.stationCity} · ${bk.stationArea} · ${bk.fuelLabel}',
-                    style: Theme.of(context).textTheme.bodyMedium,
-                  ),
-                  const SizedBox(height: 16),
-                  // Prominent Plate & Queue Number
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
-                    decoration: BoxDecoration(
-                      color: DawrakColors.lightCanvas,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: DawrakColors.lightBorder),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceAround,
-                      children: [
-                        Column(
-                          children: [
-                            const Text('رقم الدور', style: TextStyle(fontSize: 12, color: DawrakColors.lightTextSecondary)),
-                            const SizedBox(height: 4),
-                            Text(
-                              '#${bk.queueNumber}',
-                              style: DawrakTheme.monoTabular(fontSize: 24, color: DawrakColors.primaryTeal),
-                            ),
-                          ],
-                        ),
-                        Container(width: 1, height: 38, color: DawrakColors.lightBorder),
-                        Column(
-                          children: [
-                            const Text('رقم اللوحة', style: TextStyle(fontSize: 12, color: DawrakColors.lightTextSecondary)),
-                            const SizedBox(height: 4),
-                            Text(
-                              bk.plateNumber,
-                              style: DawrakTheme.displayTitle(fontSize: 20, color: DawrakColors.primaryTealDark),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  // Offline-Ready QR Code
-                  Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: DawrakColors.lightBorder, width: 1.5),
-                    ),
-                    child: QrImageView(
-                      data: bk.qrPayload,
-                      version: QrVersions.auto,
-                      size: 200,
-                      backgroundColor: Colors.white,
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  const Text('الرمز اليدوي للموظف', style: TextStyle(fontSize: 12, color: DawrakColors.lightTextSecondary)),
-                  const SizedBox(height: 4),
-                  Text(
-                    bk.manualCode,
-                    style: DawrakTheme.monoTabular(
-                      fontSize: 28,
-                      letterSpacing: 4,
-                      color: DawrakColors.primaryTeal,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    bk.batchNumber != null
-                        ? 'الدفعة #${bk.batchNumber} · السقف المسموح: ${bk.maxAllowedLiters} لتر'
-                        : 'قائمة الانتظار (المركز #${bk.waitlistPosition ?? '-'}) · السقف: ${bk.maxAllowedLiters} لتر',
-                    style: Theme.of(context).textTheme.bodyMedium,
-                    textAlign: TextAlign.center,
-                  ),
-                  if (bk.status == 'waiting' || bk.status == 'waitlisted' || bk.status == 'called') ...[
-                    const SizedBox(height: 18),
-                    OutlinedButton.icon(
-                      onPressed: _cancelActiveBooking,
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: DawrakColors.danger,
-                        side: const BorderSide(color: DawrakColors.danger),
-                      ),
-                      icon: const Icon(Icons.cancel_outlined),
-                      label: const Text('إلغاء الحجز وتحرير المقعد'),
-                    ),
-                  ],
-                ],
+        // Compact Driver Telemetry Summary
+        Row(
+          children: [
+            Expanded(
+              child: _DriverKpiCard(
+                label: 'مركبات جاهزة',
+                value: '$readyVehicles / ${_vehicles.length}',
+                icon: Icons.directions_car_filled_outlined,
               ),
             ),
-          ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: _DriverKpiCard(
+                label: 'تعبئات مكتملة',
+                value: '$completedCount',
+                icon: Icons.local_gas_station_outlined,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: _DriverKpiCard(
+                label: 'محطات متاحة',
+                value: '${_stations.where((s) => s.overallState == 'الحجز متاح').length}',
+                icon: Icons.ev_station_outlined,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+
+        if (bk != null) ...[
+          _buildStatusBanner(bk),
+          const SizedBox(height: 12),
+          _buildProgressSteps(bk),
+          const SizedBox(height: 14),
+          _buildBoardingPassTicket(bk),
         ] else ...[
-          // 3-Step Clear Driver Onboarding
           Card(
             child: Padding(
               padding: const EdgeInsets.all(20),
@@ -660,26 +765,42 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                   Text('لا يوجد حجز نشط حالياً', style: Theme.of(context).textTheme.titleLarge),
                   const SizedBox(height: 6),
                   Text(
-                    'اتبع 3 خطوات بسيطة للحصول على دورك دون الوقوف في الطابور:',
+                    'اتبع 3 خطوات واضحة للحصول على دورك دون الوقوف في الطابور:',
                     style: Theme.of(context).textTheme.bodyMedium,
                   ),
                   const SizedBox(height: 16),
-                  _SimpleStepRow(number: '1', title: 'أضف لوحتك', subtitle: 'سجّل سيارتك أو دراجتك مرة واحدة برقم اللوحة.', done: _vehicles.isNotEmpty),
+                  _SimpleStepRow(
+                    number: '1',
+                    title: 'أضف لوحتك',
+                    subtitle: 'سجّل سيارتك أو دراجتك مرة واحدة برقم اللوحة الفعلية.',
+                    done: _vehicles.isNotEmpty,
+                  ),
                   const SizedBox(height: 10),
-                  const _SimpleStepRow(number: '2', title: 'اختر محطة واحجز', subtitle: 'شاهد القواعد بوضوح وثبّت دورك في أقرب دفعة.', done: false),
+                  const _SimpleStepRow(
+                    number: '2',
+                    title: 'اختر محطة واحجز',
+                    subtitle: 'شاهد حالة المحطات والحد الأقصى وثبّت مقعدك في أقرب دفعة.',
+                    done: false,
+                  ),
                   const SizedBox(height: 10),
-                  const _SimpleStepRow(number: '3', title: 'انتظر رسالة «تحرك الآن»', subtitle: 'ابرز رمز QR عند المحطة حتى لو انقطع الإنترنت.', done: false),
+                  const _SimpleStepRow(
+                    number: '3',
+                    title: 'انتظر رسالة «تحرك الآن»',
+                    subtitle: 'ستبدأ ساعة العد التنازلي للوصول عند النداء، ويمكن إبراز QR دون إنترنت.',
+                    done: false,
+                  ),
                   const SizedBox(height: 18),
                   ElevatedButton.icon(
                     onPressed: () => setState(() => _tabIndex = _vehicles.isEmpty ? 2 : 1),
                     icon: Icon(_vehicles.isEmpty ? Icons.add_circle_outline : Icons.local_gas_station),
-                    label: Text(_vehicles.isEmpty ? 'أضف مركبتك الآن' : 'تصفح المحطات المتاحة'),
+                    label: Text(_vehicles.isEmpty ? 'أضف مركبتك الآن' : 'اكتشف المحطات المتاحة'),
                   ),
                 ],
               ),
             ),
           ),
         ],
+
         if (_history.isNotEmpty) ...[
           const SizedBox(height: 22),
           Text('سجل حجوزاتي وتعبئاتي السابقة', style: Theme.of(context).textTheme.titleMedium),
@@ -689,8 +810,23 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                   padding: const EdgeInsets.only(bottom: 10),
                   child: Card(
                     child: ListTile(
-                      title: Text('${h.stationName} · ${h.plateNumber}', style: const TextStyle(fontWeight: FontWeight.w700)),
-                      subtitle: Text('دور #${h.queueNumber} · ${_statusArabic(h.status)}${h.fueledLiters != null ? ' · ${h.fueledLiters} لتر' : ''}'),
+                      leading: CircleAvatar(
+                        backgroundColor: h.status == 'completed'
+                            ? DawrakColors.successSoft
+                            : DawrakColors.lightCanvas,
+                        child: Icon(
+                          h.status == 'completed' ? Icons.check_circle_outline : Icons.history,
+                          color: h.status == 'completed' ? DawrakColors.success : DawrakColors.primaryTeal,
+                          size: 20,
+                        ),
+                      ),
+                      title: Text(
+                        '${h.stationName} · ${h.plateNumber}',
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      subtitle: Text(
+                        'دور #${h.queueNumber} · ${_statusArabic(h.status)}${h.fueledLiters != null ? ' · ${h.fueledLiters} لتر' : ''}',
+                      ),
                       trailing: Text(h.manualCode, style: DawrakTheme.monoTabular(fontSize: 13)),
                     ),
                   ),
@@ -698,6 +834,273 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
               ),
         ],
       ],
+    );
+  }
+
+  Widget _buildBoardingPassTicket(BookingDetail bk) {
+    final headerColor = bk.allocationStatus == 'emergency_stopped'
+        ? DawrakColors.danger
+        : (bk.status == 'called' || bk.status == 'arrived')
+            ? DawrakColors.success
+            : DawrakColors.primaryTeal;
+
+    final graceRemaining = _remainingDuration(bk.graceEndsAt);
+    final totalGraceSeconds = (_rules.gracePeriodMinutes * 60).clamp(60, 7200);
+    final graceProgress = graceRemaining == null
+        ? 0.0
+        : (graceRemaining.inSeconds.clamp(0, totalGraceSeconds) / totalGraceSeconds);
+
+    return Container(
+      decoration: BoxDecoration(
+        color: Theme.of(context).cardTheme.color,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: DawrakColors.lightBorder),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: [
+          // Top Executive Pass Header
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+            color: headerColor,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'تذكرة وقود إلكترونية · ${bk.fuelLabel}',
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.9),
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    Text(
+                      bk.batchNumber != null ? 'الدفعة #${bk.batchNumber}' : 'انتظار #${bk.waitlistPosition ?? '-'}',
+                      style: DawrakTheme.monoTabular(fontSize: 13, color: Colors.white),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  bk.stationName,
+                  style: DawrakTheme.displayTitle(fontSize: 20, color: Colors.white),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '${bk.stationCity} · ${bk.stationArea} · ${bk.stationAddress}',
+                  style: TextStyle(color: Colors.white.withValues(alpha: 0.88), fontSize: 12.5),
+                ),
+              ],
+            ),
+          ),
+
+          // Live Grace Countdown Strip when Called
+          if (bk.status == 'called' && bk.graceEndsAt != null) ...[
+            Container(
+              width: double.infinity,
+              color: DawrakColors.successSoft,
+              padding: const EdgeInsets.fromLTRB(18, 12, 18, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Row(
+                        children: [
+                          Icon(Icons.timer_outlined, size: 18, color: DawrakColors.success),
+                          SizedBox(width: 6),
+                          Text(
+                            'المهلة المتبقية للوصول للمحطة',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: DawrakColors.primaryTealDark,
+                            ),
+                          ),
+                        ],
+                      ),
+                      Text(
+                        graceRemaining == null || graceRemaining.inSeconds <= 0
+                            ? 'انتهت المهلة'
+                            : _formatMmSs(graceRemaining),
+                        style: DawrakTheme.monoTabular(
+                          fontSize: 18,
+                          color: (graceRemaining?.inSeconds ?? 0) <= 180
+                              ? DawrakColors.danger
+                              : DawrakColors.success,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: LinearProgressIndicator(
+                      value: graceProgress,
+                      minHeight: 7,
+                      backgroundColor: Colors.white,
+                      color: (graceRemaining?.inSeconds ?? 0) <= 180
+                          ? DawrakColors.danger
+                          : DawrakColors.success,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+
+          // Plate Plaque & Queue Grid
+          Padding(
+            padding: const EdgeInsets.all(18),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'رقم الدور',
+                        style: TextStyle(fontSize: 12, color: DawrakColors.lightTextSecondary),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        '#${bk.queueNumber}',
+                        style: DawrakTheme.monoTabular(fontSize: 28, color: DawrakColors.primaryTeal),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'السقف: ${bk.maxAllowedLiters} لتر',
+                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  flex: 2,
+                  child: _PlatePlaque(
+                    plateNumber: bk.plateNumber,
+                    vehicleTypeLabel: bk.vehicleTypeLabel,
+                    isEmergencyPriority: bk.isEmergencyPriority,
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          // Perforated Pass Tear Line
+          Row(
+            children: [
+              Container(
+                width: 12,
+                height: 24,
+                decoration: BoxDecoration(
+                  color: Theme.of(context).scaffoldBackgroundColor,
+                  borderRadius: const BorderRadius.horizontal(left: Radius.circular(12)),
+                ),
+              ),
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final count = (constraints.constrainWidth() / 10).floor();
+                    return Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: List.generate(
+                        count,
+                        (_) => Container(width: 5, height: 1.5, color: DawrakColors.lightBorder),
+                      ),
+                    );
+                  },
+                ),
+              ),
+              Container(
+                width: 12,
+                height: 24,
+                decoration: BoxDecoration(
+                  color: Theme.of(context).scaffoldBackgroundColor,
+                  borderRadius: const BorderRadius.horizontal(right: Radius.circular(12)),
+                ),
+              ),
+            ],
+          ),
+
+          // QR + Copyable Manual Code
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 14, 18, 20),
+            child: Column(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: DawrakColors.lightBorder, width: 1.5),
+                  ),
+                  child: QrImageView(
+                    data: bk.qrPayload,
+                    version: QrVersions.auto,
+                    size: 196,
+                    backgroundColor: Colors.white,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                const Text(
+                  'الرمز اليدوي الاحتياطي للموظف',
+                  style: TextStyle(fontSize: 12, color: DawrakColors.lightTextSecondary),
+                ),
+                const SizedBox(height: 6),
+                InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () => _copyManualCode(bk.manualCode),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: DawrakColors.lightCanvas,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: DawrakColors.lightBorder),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          bk.manualCode,
+                          style: DawrakTheme.monoTabular(
+                            fontSize: 26,
+                            letterSpacing: 4,
+                            color: DawrakColors.primaryTeal,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        const Icon(Icons.copy_rounded, size: 18, color: DawrakColors.primaryTeal),
+                      ],
+                    ),
+                  ),
+                ),
+                if (bk.status == 'waiting' || bk.status == 'waitlisted' || bk.status == 'called') ...[
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: _cancelActiveBooking,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: DawrakColors.danger,
+                        side: const BorderSide(color: DawrakColors.danger),
+                      ),
+                      icon: const Icon(Icons.cancel_outlined),
+                      label: const Text('إلغاء الحجز وتحرير المقعد'),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -739,11 +1142,11 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
       fg = DawrakColors.primaryTealDark;
       icon = Icons.schedule;
       title = 'لا تتحرك الآن — انتظر النداء';
-      subtitle = 'حجزك مؤكد في الدفعة #${bk.batchNumber ?? '-'}. تحرك فقط عندما تتحول الشاشة للأخضر.';
+      subtitle = 'حجزك مؤكد في الدفعة #${bk.batchNumber ?? '-'}. تحرك فقط عندما تتحول التذكرة للأخضر.';
     }
 
     return Container(
-      padding: const EdgeInsets.all(18),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: bg,
         borderRadius: BorderRadius.circular(16),
@@ -751,13 +1154,13 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(icon, color: fg, size: 32),
+          Icon(icon, color: fg, size: 30),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: DawrakTheme.displayTitle(fontSize: 18, color: fg)),
+                Text(title, style: DawrakTheme.displayTitle(fontSize: 17.5, color: fg)),
                 const SizedBox(height: 4),
                 Text(subtitle, style: TextStyle(color: fg.withValues(alpha: 0.94), fontSize: 13.5)),
               ],
@@ -789,14 +1192,16 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                   CircleAvatar(
                     radius: 14,
                     backgroundColor: active ? DawrakColors.success : DawrakColors.lightBorder,
-                    child: Text(
-                      '${i + 1}',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: active ? Colors.white : DawrakColors.lightTextSecondary,
-                      ),
-                    ),
+                    child: active
+                        ? const Icon(Icons.check, size: 15, color: Colors.white)
+                        : Text(
+                            '${i + 1}',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: DawrakColors.lightTextSecondary,
+                            ),
+                          ),
                   ),
                   const SizedBox(height: 6),
                   Text(
@@ -818,7 +1223,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
   }
 
   // ---------------------------------------------------------------------------
-  // Tab 1: Public Stations & Booking Rules Transparency
+  // Tab 1: Smart Station Discovery + Filter + Instant Recommendation
   // ---------------------------------------------------------------------------
 
   Widget _buildStationsTab() {
@@ -826,20 +1231,47 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         ? null
         : _vehicles.firstWhere((v) => v.id == _selectedVehicleId, orElse: () => _vehicles.first);
 
+    final cities = _stations.map((s) => s.city).where((c) => c.trim().isNotEmpty).toSet().toList();
+
+    final filteredStations = _stations.where((st) {
+      if (_selectedCity != null && st.city != _selectedCity) return false;
+      if (_onlyImmediateAvailable) {
+        final lane = selectedVehicle == null
+            ? st.fuels.cast<StationFuelLane?>().firstWhere((f) => f?.canBook == true, orElse: () => null)
+            : st.fuels
+                .cast<StationFuelLane?>()
+                .firstWhere((f) => f?.fuelType == selectedVehicle.fuelType, orElse: () => null);
+        if (lane == null || !lane.canBook || lane.waitlistOnly) return false;
+      }
+      return true;
+    }).toList();
+
+    // Best immediate recommendation matching driver's selected vehicle
+    PublicStation? recommendedStation;
+    if (selectedVehicle != null && !selectedVehicle.isInCooldown && _activeBooking == null) {
+      recommendedStation = _stations.cast<PublicStation?>().firstWhere((st) {
+        if (st == null) return false;
+        final lane = st.fuels
+            .cast<StationFuelLane?>()
+            .firstWhere((f) => f?.fuelType == selectedVehicle.fuelType, orElse: () => null);
+        return lane != null && lane.canBook && !lane.waitlistOnly;
+      }, orElse: () => null);
+    }
+
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        // Transparent Rules Card
+        // Transparent Rules Strip
         Card(
           child: Padding(
             padding: const EdgeInsets.all(14),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('قواعد الحجز المعلنة', style: Theme.of(context).textTheme.titleMedium),
+                Text('قواعد الحجز المعلنة من شركة النفط', style: Theme.of(context).textTheme.titleMedium),
                 const SizedBox(height: 6),
                 Text(
-                  'سقف السيارة ${_rules.maxLitersCar} لتر · سقف الدراجة ${_rules.maxLitersMotorcycle} لتر · سماح الوصول ${_rules.gracePeriodMinutes} دقيقة · المنع بعد التعبئة ${_rules.cooldownHours} ساعة',
+                  'سقف السيارة ${_rules.maxLitersCar} لتر · سقف الدراجة ${_rules.maxLitersMotorcycle} لتر · مهلة الوصول ${_rules.gracePeriodMinutes} دقيقة · المنع بعد التعبئة ${_rules.cooldownHours} ساعة',
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(fontSize: 13),
                 ),
               ],
@@ -852,19 +1284,31 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         if (_vehicles.isNotEmpty)
           Card(
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-              child: DropdownButtonHideUnderline(
-                child: DropdownButton<int>(
-                  isExpanded: true,
-                  value: selectedVehicle?.id,
-                  items: _vehicles
-                      .map((v) => DropdownMenuItem<int>(
-                            value: v.id,
-                            child: Text('المركبة: ${v.plateNumber} (${v.typeLabel} · ${v.fuelLabel})'),
-                          ))
-                      .toList(),
-                  onChanged: (val) => setState(() => _selectedVehicleId = val),
-                ),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  DropdownButtonHideUnderline(
+                    child: DropdownButton<int>(
+                      isExpanded: true,
+                      value: selectedVehicle?.id,
+                      items: _vehicles
+                          .map((v) => DropdownMenuItem<int>(
+                                value: v.id,
+                                child: Text('المركبة: ${v.plateNumber} (${v.typeLabel} · ${v.fuelLabel})'),
+                              ))
+                          .toList(),
+                      onChanged: (val) => setState(() => _selectedVehicleId = val),
+                    ),
+                  ),
+                  if (selectedVehicle != null && selectedVehicle.isInCooldown) ...[
+                    const Divider(height: 12),
+                    Text(
+                      'هذه المركبة في فترة المنع المؤقت (${_formatCooldownRemaining(selectedVehicle.cooldownUntil)}).',
+                      style: const TextStyle(color: DawrakColors.danger, fontSize: 12.5, fontWeight: FontWeight.w700),
+                    ),
+                  ],
+                ],
               ),
             ),
           )
@@ -879,21 +1323,109 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
               ),
             ),
           ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 12),
 
-        if (_stations.isEmpty)
+        // Smart Recommended Station Card
+        if (recommendedStation != null && selectedVehicle != null) ...[
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: DawrakColors.primaryTeal,
+              borderRadius: BorderRadius.circular(18),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'ترشيح سريع لمسار ${selectedVehicle.fuelLabel}',
+                      style: const TextStyle(
+                        color: DawrakColors.amberAccent,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                    const Icon(Icons.bolt, color: DawrakColors.amberAccent, size: 18),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  recommendedStation.name,
+                  style: DawrakTheme.displayTitle(fontSize: 18, color: Colors.white),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '${recommendedStation.city} · ${recommendedStation.area} — حجز فوري متاح الآن',
+                  style: TextStyle(color: Colors.white.withValues(alpha: 0.9), fontSize: 13),
+                ),
+                const SizedBox(height: 12),
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: DawrakColors.amberAccent,
+                    foregroundColor: DawrakColors.primaryTealDark,
+                  ),
+                  onPressed: _bookingInProgress ? null : () => _bookAtStation(recommendedStation!),
+                  icon: const Icon(Icons.flash_on),
+                  label: const Text('احجز دوري هنا مباشرة'),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+        ],
+
+        // City & Availability Filter Bar
+        if (_stations.isNotEmpty) ...[
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                FilterChip(
+                  label: const Text('المتاحة للحجز الفوري'),
+                  selected: _onlyImmediateAvailable,
+                  onSelected: (v) => setState(() => _onlyImmediateAvailable = v),
+                ),
+                const SizedBox(width: 8),
+                ChoiceChip(
+                  label: const Text('كل المدن'),
+                  selected: _selectedCity == null,
+                  onSelected: (_) => setState(() => _selectedCity = null),
+                ),
+                ...cities.map(
+                  (city) => Padding(
+                    padding: const EdgeInsetsDirectional.only(start: 8),
+                    child: ChoiceChip(
+                      label: Text(city),
+                      selected: _selectedCity == city,
+                      onSelected: (_) => setState(() => _selectedCity = _selectedCity == city ? null : city),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+        ],
+
+        if (filteredStations.isEmpty)
           const Padding(
             padding: EdgeInsets.all(24),
-            child: Center(child: Text('لا توجد محطات معتمدة متاحة حالياً.')),
+            child: Center(child: Text('لا توجد محطات مطابقة للتصفية الحالية.')),
           ),
 
-        ..._stations.map((st) {
+        ...filteredStations.map((st) {
           final matchingLane = selectedVehicle == null
               ? (st.fuels.isNotEmpty ? st.fuels.first : null)
               : st.fuels
                   .cast<StationFuelLane?>()
                   .firstWhere((f) => f?.fuelType == selectedVehicle.fuelType, orElse: () => null);
-          final canBook = matchingLane?.canBook == true && !_bookingInProgress && _activeBooking == null;
+          final vehicleInCooldown = selectedVehicle?.isInCooldown ?? false;
+          final canBook = matchingLane?.canBook == true &&
+              !_bookingInProgress &&
+              _activeBooking == null &&
+              !vehicleInCooldown;
 
           return Padding(
             padding: const EdgeInsets.only(bottom: 12),
@@ -926,10 +1458,55 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                     const SizedBox(height: 4),
                     Text('${st.city} · ${st.area} · ${st.address}', style: Theme.of(context).textTheme.bodyMedium),
                     if (st.fuels.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      Text(
-                        st.fuels.map((f) => '${f.fuelLabel}: ${f.publicState}').join('  ·  '),
-                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: st.fuels.map((lane) {
+                          final isSelectedFuel = selectedVehicle?.fuelType == lane.fuelType;
+                          return Expanded(
+                            child: Container(
+                              margin: EdgeInsetsDirectional.only(end: lane == st.fuels.last ? 0 : 8),
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: isSelectedFuel
+                                    ? DawrakColors.primaryTeal.withValues(alpha: 0.06)
+                                    : DawrakColors.lightCanvas,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: isSelectedFuel ? DawrakColors.primaryTeal : DawrakColors.lightBorder,
+                                ),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    lane.fuelLabel,
+                                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    lane.publicState,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: lane.canBook && !lane.waitlistOnly
+                                          ? DawrakColors.success
+                                          : lane.waitlistOnly
+                                              ? DawrakColors.amberDark
+                                              : DawrakColors.lightTextSecondary,
+                                    ),
+                                  ),
+                                  if (lane.maxLitersCar != null) ...[
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'سقف ${lane.maxLitersCar}/${lane.maxLitersMotorcycle ?? _rules.maxLitersMotorcycle} لتر',
+                                      style: const TextStyle(fontSize: 11, color: DawrakColors.lightTextSecondary),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          );
+                        }).toList(),
                       ),
                     ],
                     const SizedBox(height: 12),
@@ -938,7 +1515,11 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                       child: Text(
                         _activeBooking != null
                             ? 'لديك حجز نشط بالفعل'
-                            : (matchingLane?.waitlistOnly == true ? 'تسجيل في قائمة الانتظار' : 'احجز دوري في هذه المحطة'),
+                            : vehicleInCooldown
+                                ? 'المركبة في فترة المنع المؤقت'
+                                : (matchingLane?.waitlistOnly == true
+                                    ? 'تسجيل في قائمة الانتظار'
+                                    : 'احجز دوري في هذه المحطة'),
                       ),
                     ),
                   ],
@@ -952,7 +1533,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
   }
 
   // ---------------------------------------------------------------------------
-  // Tab 2: Vehicles
+  // Tab 2: Vehicles & Live Cooldown Countdown
   // ---------------------------------------------------------------------------
 
   Widget _buildVehiclesTab() {
@@ -976,44 +1557,79 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
             ),
           ),
         ..._vehicles.map(
-          (v) => Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: Card(
-              child: ListTile(
-                leading: CircleAvatar(
-                  backgroundColor: DawrakColors.primaryTeal.withValues(alpha: 0.1),
-                  child: Icon(
-                    v.type == 'car' ? Icons.directions_car : Icons.two_wheeler,
-                    color: DawrakColors.primaryTeal,
+          (v) {
+            final inCooldown = v.isInCooldown;
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          CircleAvatar(
+                            backgroundColor: DawrakColors.primaryTeal.withValues(alpha: 0.1),
+                            child: Icon(
+                              v.type == 'car' ? Icons.directions_car : Icons.two_wheeler,
+                              color: DawrakColors.primaryTeal,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: _PlatePlaque(
+                              plateNumber: v.plateNumber,
+                              vehicleTypeLabel: '${v.typeLabel} · ${v.fuelLabel}',
+                              isEmergencyPriority: v.priorityFlag,
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'حذف المركبة',
+                            icon: const Icon(Icons.delete_outline, color: DawrakColors.danger),
+                            onPressed: () => _confirmDeleteVehicle(v),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            inCooldown
+                                ? 'فترة منع مؤقت: ${_formatCooldownRemaining(v.cooldownUntil)}'
+                                : 'جاهزة للحجز والتعبئة الآن',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: inCooldown ? DawrakColors.danger : DawrakColors.success,
+                            ),
+                          ),
+                          if (!inCooldown && _selectedVehicleId != v.id)
+                            TextButton(
+                              onPressed: () {
+                                setState(() {
+                                  _selectedVehicleId = v.id;
+                                  _tabIndex = 1;
+                                });
+                              },
+                              child: const Text('احجز بها'),
+                            ),
+                        ],
+                      ),
+                    ],
                   ),
                 ),
-                title: Text(v.plateNumber, style: DawrakTheme.displayTitle(fontSize: 16)),
-                subtitle: Text(
-                  '${v.typeLabel} · ${v.fuelLabel}${v.priorityFlag ? ' · أولوية طوارئ موثقة 5%' : ''}${v.isInCooldown ? ' · في فترة منع' : ''}',
-                ),
-                trailing: IconButton(
-                  tooltip: 'حذف المركبة',
-                  icon: const Icon(Icons.delete_outline, color: DawrakColors.danger),
-                  onPressed: () async {
-                    try {
-                      await widget.api.deleteVehicle(v.id);
-                      _showMessage('تم حذف المركبة.');
-                      await _refreshAll();
-                    } catch (e) {
-                      _showMessage(e.toString(), isError: true);
-                    }
-                  },
-                ),
               ),
-            ),
-          ),
+            );
+          },
         ),
       ],
     );
   }
 
   // ---------------------------------------------------------------------------
-  // Tab 3: Notifications & Complaints
+  // Tab 3: Broadcasts, Notifications & Complaints
   // ---------------------------------------------------------------------------
 
   Widget _buildInboxTab() {
@@ -1024,7 +1640,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
           children: [
             Expanded(
               child: ChoiceChip(
-                label: const Center(child: Text('الإشعارات')),
+                label: const Center(child: Text('الإشعارات والتعاميم')),
                 selected: !_showComplaintsSection,
                 onSelected: (_) => setState(() => _showComplaintsSection = false),
               ),
@@ -1032,7 +1648,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
             const SizedBox(width: 10),
             Expanded(
               child: ChoiceChip(
-                label: const Center(child: Text('الشكاوى')),
+                label: const Center(child: Text('الشكاوى والمتابعة')),
                 selected: _showComplaintsSection,
                 onSelected: (_) => setState(() => _showComplaintsSection = true),
               ),
@@ -1041,17 +1657,52 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         ),
         const SizedBox(height: 14),
         if (!_showComplaintsSection) ...[
+          if (_broadcasts.isNotEmpty) ...[
+            Text('تعاميم شركة النفط النشطة', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            ..._broadcasts.map(
+              (b) => Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Card(
+                  color: b.isUrgent ? DawrakColors.dangerSoft : null,
+                  child: ListTile(
+                    leading: Icon(
+                      b.isUrgent ? Icons.campaign : Icons.verified_outlined,
+                      color: b.isUrgent ? DawrakColors.danger : DawrakColors.primaryTeal,
+                    ),
+                    title: Text(b.title, style: const TextStyle(fontWeight: FontWeight.w700)),
+                    subtitle: Text('${b.message}\n${_formatDateTime(b.createdAt)}'),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+          ],
           if (_notifications.isEmpty)
-            const Card(child: Padding(padding: EdgeInsets.all(20), child: Text('لا توجد إشعارات حالياً.', textAlign: TextAlign.center))),
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.all(20),
+                child: Text('لا توجد إشعارات شخصية حالياً.', textAlign: TextAlign.center),
+              ),
+            ),
           ..._notifications.map(
             (n) => Padding(
               padding: const EdgeInsets.only(bottom: 10),
               child: Card(
                 child: ListTile(
+                  leading: CircleAvatar(
+                    radius: 16,
+                    backgroundColor: n.isUnread ? DawrakColors.primaryTeal : DawrakColors.lightCanvas,
+                    child: Icon(
+                      Icons.notifications_none,
+                      size: 18,
+                      color: n.isUnread ? Colors.white : DawrakColors.lightTextSecondary,
+                    ),
+                  ),
                   title: Text(n.title, style: const TextStyle(fontWeight: FontWeight.w700)),
                   subtitle: Padding(
                     padding: const EdgeInsets.only(top: 4),
-                    child: Text(n.body),
+                    child: Text('${n.body}\n${_formatDateTime(n.createdAt)}'),
                   ),
                 ),
               ),
@@ -1065,7 +1716,12 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
           ),
           const SizedBox(height: 12),
           if (_complaints.isEmpty)
-            const Card(child: Padding(padding: EdgeInsets.all(20), child: Text('لا توجد شكاوى مسجلة.', textAlign: TextAlign.center))),
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.all(20),
+                child: Text('لا توجد شكاوى مسجلة.', textAlign: TextAlign.center),
+              ),
+            ),
           ..._complaints.map(
             (c) => Padding(
               padding: const EdgeInsets.only(bottom: 10),
@@ -1075,13 +1731,18 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('${c.stationName ?? 'عامة'} · ${_complaintStatusArabic(c.status)}',
-                          style: const TextStyle(fontWeight: FontWeight.w700)),
+                      Text(
+                        '${c.stationName ?? 'عامة'} · ${_complaintStatusArabic(c.status)}',
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
                       const SizedBox(height: 6),
                       Text(c.message),
                       if (c.reply != null && c.reply!.isNotEmpty) ...[
                         const Divider(height: 18),
-                        Text('رد الإدارة: ${c.reply}', style: const TextStyle(color: DawrakColors.success, fontWeight: FontWeight.w600)),
+                        Text(
+                          'رد الإدارة: ${c.reply}',
+                          style: const TextStyle(color: DawrakColors.success, fontWeight: FontWeight.w600),
+                        ),
                       ],
                     ],
                   ),
@@ -1092,6 +1753,39 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         ],
       ],
     );
+  }
+
+  Duration? _remainingDuration(String? iso) {
+    if (iso == null || iso.isEmpty) return null;
+    final target = DateTime.tryParse(iso);
+    if (target == null) return null;
+    return target.toLocal().difference(DateTime.now());
+  }
+
+  String _formatMmSs(Duration d) {
+    final totalSecs = d.inSeconds < 0 ? 0 : d.inSeconds;
+    final m = (totalSecs ~/ 60).toString().padLeft(2, '0');
+    final s = (totalSecs % 60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+
+  String _formatCooldownRemaining(String? iso) {
+    final rem = _remainingDuration(iso);
+    if (rem == null || rem.inSeconds <= 0) return 'جاهزة';
+    final hrs = rem.inHours;
+    final mins = rem.inMinutes % 60;
+    return 'متبقي $hrs ساعة و $mins دقيقة';
+  }
+
+  String _formatDateTime(String raw) {
+    final dt = DateTime.tryParse(raw)?.toLocal();
+    if (dt == null) return '';
+    final y = dt.year.toString();
+    final m = dt.month.toString().padLeft(2, '0');
+    final d = dt.day.toString().padLeft(2, '0');
+    final h = dt.hour.toString().padLeft(2, '0');
+    final min = dt.minute.toString().padLeft(2, '0');
+    return '$y-$m-$d  $h:$min';
   }
 
   String _statusArabic(String status) {
@@ -1128,6 +1822,92 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
       default:
         return status;
     }
+  }
+}
+
+class _DriverKpiCard extends StatelessWidget {
+  final String label;
+  final String value;
+  final IconData icon;
+
+  const _DriverKpiCard({
+    required this.label,
+    required this.value,
+    required this.icon,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(icon, size: 17, color: DawrakColors.primaryTeal),
+            const SizedBox(height: 6),
+            Text(value, style: DawrakTheme.monoTabular(fontSize: 16, color: DawrakColors.primaryTeal)),
+            const SizedBox(height: 2),
+            Text(
+              label,
+              style: const TextStyle(fontSize: 11, color: DawrakColors.lightTextSecondary),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PlatePlaque extends StatelessWidget {
+  final String plateNumber;
+  final String vehicleTypeLabel;
+  final bool isEmergencyPriority;
+
+  const _PlatePlaque({
+    required this.plateNumber,
+    required this.vehicleTypeLabel,
+    required this.isEmergencyPriority,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: DawrakColors.lightCanvas,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: isEmergencyPriority ? DawrakColors.danger : DawrakColors.primaryTeal,
+          width: 1.5,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                vehicleTypeLabel,
+                style: const TextStyle(fontSize: 11.5, color: DawrakColors.lightTextSecondary, fontWeight: FontWeight.w600),
+              ),
+              if (isEmergencyPriority)
+                const Text(
+                  'طوارئ 5%',
+                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: DawrakColors.danger),
+                ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            plateNumber,
+            style: DawrakTheme.displayTitle(fontSize: 17.5, color: DawrakColors.primaryTealDark),
+          ),
+        ],
+      ),
+    );
   }
 }
 

@@ -648,6 +648,17 @@ async function initMysqlDatabase(cfg: MysqlConfig): Promise<void> {
       response_body MEDIUMTEXT NOT NULL,
       created_at VARCHAR(40) NOT NULL DEFAULT ''
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+    `CREATE TABLE IF NOT EXISTS broadcasts (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      title VARCHAR(191) NOT NULL,
+      message TEXT NOT NULL,
+      audience VARCHAR(32) NOT NULL DEFAULT 'all',
+      severity VARCHAR(32) NOT NULL DEFAULT 'info',
+      active TINYINT NOT NULL DEFAULT 1,
+      created_by INT NULL,
+      created_at VARCHAR(40) NOT NULL DEFAULT ''
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
   ];
 
   for (const ddl of ddlStatements) {
