@@ -8,13 +8,15 @@ import '../services/api_client.dart';
 import '../services/fcm_service.dart';
 import '../services/local_storage_service.dart';
 import '../theme/dawrak_theme.dart';
-import '../widgets/server_settings_sheet.dart';
+import 'settings_screen.dart';
 
 class DriverHomeScreen extends StatefulWidget {
   final AuthUser user;
   final LocalStorageService storage;
   final ApiClient api;
   final FcmService? fcmService;
+  final bool nightMode;
+  final VoidCallback onToggleNightMode;
   final VoidCallback onLogout;
 
   const DriverHomeScreen({
@@ -23,6 +25,8 @@ class DriverHomeScreen extends StatefulWidget {
     required this.storage,
     required this.api,
     this.fcmService,
+    required this.nightMode,
+    required this.onToggleNightMode,
     required this.onLogout,
   });
 
@@ -197,7 +201,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(text),
+        content: Text(text, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
         backgroundColor: isError ? DawrakColors.danger : DawrakColors.primaryTeal,
       ),
     );
@@ -246,9 +250,9 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
             Text('المركبة: ${vehicle.plateNumber} (${vehicle.typeLabel} · ${vehicle.fuelLabel})'),
             if (lane?.waitlistOnly == true) ...[
               const SizedBox(height: 6),
-              const Text(
+              Text(
                 'نوع الحجز: قائمة الانتظار الذكية (ستُرقى تلقائياً عند توفر مقعد)',
-                style: TextStyle(fontWeight: FontWeight.w700, color: DawrakColors.primaryTeal),
+                style: TextStyle(fontWeight: FontWeight.w700, color: DawrakColors.accent(ctx)),
               ),
             ],
             const Divider(height: 22),
@@ -256,9 +260,9 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
             Text('• مدة السماح للوصول بعد النداء: ${_rules.gracePeriodMinutes} دقيقة'),
             Text('• فترة المنع بعد التعبئة: ${_rules.cooldownHours} ساعة'),
             const SizedBox(height: 10),
-            const Text(
+            Text(
               'لا تتحرك إلى المحطة بعد الحجز؛ انتظر تحول التذكرة للأخضر ورسالة «تحرك الآن».',
-              style: TextStyle(fontWeight: FontWeight.w700, color: DawrakColors.amberDark),
+              style: TextStyle(fontWeight: FontWeight.w700, color: DawrakColors.softWarningFg(ctx)),
             ),
           ],
         ),
@@ -309,7 +313,10 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('تراجع')),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: DawrakColors.danger),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: DawrakColors.danger,
+              foregroundColor: Colors.white,
+            ),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('نعم، إلغاء الحجز'),
           ),
@@ -452,7 +459,10 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('تراجع')),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: DawrakColors.danger),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: DawrakColors.danger,
+              foregroundColor: Colors.white,
+            ),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('حذف'),
           ),
@@ -575,14 +585,17 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         ),
         actions: [
           IconButton(
+            tooltip: widget.nightMode ? 'الوضع النهاري الساطع' : 'الوضع الليلي',
+            onPressed: widget.onToggleNightMode,
+            icon: Icon(
+              widget.nightMode ? Icons.wb_sunny_outlined : Icons.dark_mode_outlined,
+              color: DawrakColors.accent(context),
+            ),
+          ),
+          IconButton(
             tooltip: 'تحديث',
             onPressed: () => _refreshAll(),
             icon: const Icon(Icons.refresh),
-          ),
-          IconButton(
-            tooltip: 'إعدادات السيرفر',
-            onPressed: () => showServerSettingsSheet(context, storage: widget.storage, api: widget.api),
-            icon: const Icon(Icons.settings_ethernet),
           ),
           IconButton(
             tooltip: 'تسجيل الخروج',
@@ -596,16 +609,20 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
           if (_offlineCacheActive)
             Container(
               width: double.infinity,
-              color: DawrakColors.warningSoft,
+              color: DawrakColors.softWarningBg(context),
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              child: const Row(
+              child: Row(
                 children: [
-                  Icon(Icons.wifi_off, size: 18, color: DawrakColors.amberDark),
-                  SizedBox(width: 8),
+                  Icon(Icons.wifi_off, size: 18, color: DawrakColors.softWarningFg(context)),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       'وضع عدم الاتصال: تُعرض تذكرة QR المحفوظة محلياً ويمكنك إبرازها للموظف عند المحطة.',
-                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: DawrakColors.amberDark),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: DawrakColors.softWarningFg(context),
+                      ),
                     ),
                   ),
                 ],
@@ -614,9 +631,12 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
           if (_error != null && !_offlineCacheActive)
             Container(
               width: double.infinity,
-              color: DawrakColors.dangerSoft,
+              color: DawrakColors.softDangerBg(context),
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              child: Text(_error!, style: const TextStyle(color: DawrakColors.danger, fontSize: 13)),
+              child: Text(
+                _error!,
+                style: TextStyle(color: DawrakColors.softDangerFg(context), fontSize: 13),
+              ),
             ),
           if (pinned != null) _buildBroadcastBanner(pinned),
           Expanded(
@@ -631,6 +651,18 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                         _buildStationsTab(),
                         _buildVehiclesTab(),
                         _buildInboxTab(),
+                        SettingsScreen(
+                          user: widget.user,
+                          storage: widget.storage,
+                          api: widget.api,
+                          fcmService: widget.fcmService,
+                          nightMode: widget.nightMode,
+                          onToggleNightMode: widget.onToggleNightMode,
+                          onLogout: widget.onLogout,
+                          rules: _rules,
+                          onOpenComplaint: _openSubmitComplaintSheet,
+                          embedded: true,
+                        ),
                       ],
                     ),
                   ),
@@ -671,6 +703,11 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
             ),
             selectedIcon: const Icon(Icons.notifications),
             label: 'الإشعارات',
+          ),
+          const NavigationDestination(
+            icon: Icon(Icons.settings_outlined),
+            selectedIcon: Icon(Icons.settings),
+            label: 'الإعدادات',
           ),
         ],
       ),
@@ -826,11 +863,13 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                     child: ListTile(
                       leading: CircleAvatar(
                         backgroundColor: h.status == 'completed'
-                            ? DawrakColors.successSoft
-                            : DawrakColors.lightCanvas,
+                            ? DawrakColors.softSuccessBg(context)
+                            : DawrakColors.softSurface(context),
                         child: Icon(
                           h.status == 'completed' ? Icons.check_circle_outline : Icons.history,
-                          color: h.status == 'completed' ? DawrakColors.success : DawrakColors.primaryTeal,
+                          color: h.status == 'completed'
+                              ? DawrakColors.softSuccessFg(context)
+                              : DawrakColors.accent(context),
                           size: 20,
                         ),
                       ),
@@ -863,12 +902,14 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     final graceProgress = graceRemaining == null
         ? 0.0
         : (graceRemaining.inSeconds.clamp(0, totalGraceSeconds) / totalGraceSeconds);
+    final border = DawrakColors.border(context);
+    final accent = DawrakColors.accent(context);
 
     return Container(
       decoration: BoxDecoration(
         color: Theme.of(context).cardTheme.color,
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: DawrakColors.lightBorder),
+        border: Border.all(color: border),
       ),
       clipBehavior: Clip.antiAlias,
       child: Column(
@@ -916,7 +957,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
           if (bk.status == 'called' && bk.graceEndsAt != null) ...[
             Container(
               width: double.infinity,
-              color: DawrakColors.successSoft,
+              color: DawrakColors.softSuccessBg(context),
               padding: const EdgeInsets.fromLTRB(18, 12, 18, 12),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -924,16 +965,16 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Row(
+                      Row(
                         children: [
-                          Icon(Icons.timer_outlined, size: 18, color: DawrakColors.success),
-                          SizedBox(width: 6),
+                          Icon(Icons.timer_outlined, size: 18, color: DawrakColors.softSuccessFg(context)),
+                          const SizedBox(width: 6),
                           Text(
                             'المهلة المتبقية للوصول للمحطة',
                             style: TextStyle(
                               fontSize: 13,
                               fontWeight: FontWeight.w700,
-                              color: DawrakColors.primaryTealDark,
+                              color: DawrakColors.textPrimary(context),
                             ),
                           ),
                         ],
@@ -945,8 +986,8 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                         style: DawrakTheme.monoTabular(
                           fontSize: 18,
                           color: (graceRemaining?.inSeconds ?? 0) <= 180
-                              ? DawrakColors.danger
-                              : DawrakColors.success,
+                              ? DawrakColors.softDangerFg(context)
+                              : DawrakColors.softSuccessFg(context),
                         ),
                       ),
                     ],
@@ -957,7 +998,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                     child: LinearProgressIndicator(
                       value: graceProgress,
                       minHeight: 7,
-                      backgroundColor: Colors.white,
+                      backgroundColor: DawrakColors.surface(context),
                       color: (graceRemaining?.inSeconds ?? 0) <= 180
                           ? DawrakColors.danger
                           : DawrakColors.success,
@@ -977,14 +1018,14 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
+                      Text(
                         'رقم الدور',
-                        style: TextStyle(fontSize: 12, color: DawrakColors.lightTextSecondary),
+                        style: TextStyle(fontSize: 12, color: DawrakColors.textSecondary(context)),
                       ),
                       const SizedBox(height: 4),
                       Text(
                         '#${bk.queueNumber}',
-                        style: DawrakTheme.monoTabular(fontSize: 28, color: DawrakColors.primaryTeal),
+                        style: DawrakTheme.monoTabular(fontSize: 28, color: accent),
                       ),
                       const SizedBox(height: 2),
                       Text(
@@ -1026,7 +1067,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: List.generate(
                         count,
-                        (_) => Container(width: 5, height: 1.5, color: DawrakColors.lightBorder),
+                        (_) => Container(width: 5, height: 1.5, color: border),
                       ),
                     );
                   },
@@ -1043,7 +1084,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
             ],
           ),
 
-          // QR + Copyable Manual Code
+          // QR + Copyable Manual Code (QR background stays crisp white for camera reliability)
           Padding(
             padding: const EdgeInsets.fromLTRB(18, 14, 18, 20),
             child: Column(
@@ -1053,7 +1094,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                   decoration: BoxDecoration(
                     color: Colors.white,
                     borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: DawrakColors.lightBorder, width: 1.5),
+                    border: Border.all(color: border, width: 1.5),
                   ),
                   child: QrImageView(
                     data: bk.qrPayload,
@@ -1063,9 +1104,9 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                   ),
                 ),
                 const SizedBox(height: 14),
-                const Text(
+                Text(
                   'الرمز اليدوي الاحتياطي للموظف',
-                  style: TextStyle(fontSize: 12, color: DawrakColors.lightTextSecondary),
+                  style: TextStyle(fontSize: 12, color: DawrakColors.textSecondary(context)),
                 ),
                 const SizedBox(height: 6),
                 InkWell(
@@ -1074,9 +1115,9 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
                     decoration: BoxDecoration(
-                      color: DawrakColors.lightCanvas,
+                      color: DawrakColors.softSurface(context),
                       borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: DawrakColors.lightBorder),
+                      border: Border.all(color: border),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -1086,11 +1127,11 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                           style: DawrakTheme.monoTabular(
                             fontSize: 26,
                             letterSpacing: 4,
-                            color: DawrakColors.primaryTeal,
+                            color: accent,
                           ),
                         ),
                         const SizedBox(width: 12),
-                        const Icon(Icons.copy_rounded, size: 18, color: DawrakColors.primaryTeal),
+                        Icon(Icons.copy_rounded, size: 18, color: accent),
                       ],
                     ),
                   ),
@@ -1194,6 +1235,10 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                 ? 2
                 : 1;
     const labels = ['تم الحجز', 'نداء الدفعة', 'تم التحقق', 'تمت التعبئة'];
+    final border = DawrakColors.border(context);
+    final secondary = DawrakColors.textSecondary(context);
+    final accent = DawrakColors.accent(context);
+
     return Card(
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 10),
@@ -1205,15 +1250,15 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                 children: [
                   CircleAvatar(
                     radius: 14,
-                    backgroundColor: active ? DawrakColors.success : DawrakColors.lightBorder,
+                    backgroundColor: active ? DawrakColors.success : border,
                     child: active
                         ? const Icon(Icons.check, size: 15, color: Colors.white)
                         : Text(
                             '${i + 1}',
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w700,
-                              color: DawrakColors.lightTextSecondary,
+                              color: secondary,
                             ),
                           ),
                   ),
@@ -1223,7 +1268,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                      color: active ? DawrakColors.primaryTeal : DawrakColors.lightTextSecondary,
+                      color: active ? accent : secondary,
                     ),
                     textAlign: TextAlign.center,
                   ),
@@ -1319,7 +1364,11 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                     const Divider(height: 12),
                     Text(
                       'هذه المركبة في فترة المنع المؤقت (${_formatCooldownRemaining(selectedVehicle.cooldownUntil)}).',
-                      style: const TextStyle(color: DawrakColors.danger, fontSize: 12.5, fontWeight: FontWeight.w700),
+                      style: TextStyle(
+                        color: DawrakColors.softDangerFg(context),
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ],
                 ],
@@ -1329,7 +1378,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         else
           Card(
             child: ListTile(
-              leading: const Icon(Icons.info_outline, color: DawrakColors.amberDark),
+              leading: Icon(Icons.info_outline, color: DawrakColors.softWarningFg(context)),
               title: const Text('أضف مركبتك أولاً لتفعيل زر الحجز'),
               trailing: TextButton(
                 onPressed: () => setState(() => _tabIndex = 2),
@@ -1461,10 +1510,10 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                             fontSize: 13,
                             fontWeight: FontWeight.w700,
                             color: st.overallState == 'الحجز متاح'
-                                ? DawrakColors.success
+                                ? DawrakColors.softSuccessFg(context)
                                 : st.overallState == 'موقوفة مؤقتًا'
-                                    ? DawrakColors.danger
-                                    : DawrakColors.lightTextSecondary,
+                                    ? DawrakColors.softDangerFg(context)
+                                    : DawrakColors.textSecondary(context),
                           ),
                         ),
                       ],
@@ -1476,17 +1525,18 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                       Row(
                         children: st.fuels.map((lane) {
                           final isSelectedFuel = selectedVehicle?.fuelType == lane.fuelType;
+                          final accent = DawrakColors.accent(context);
                           return Expanded(
                             child: Container(
                               margin: EdgeInsetsDirectional.only(end: lane == st.fuels.last ? 0 : 8),
                               padding: const EdgeInsets.all(10),
                               decoration: BoxDecoration(
                                 color: isSelectedFuel
-                                    ? DawrakColors.primaryTeal.withValues(alpha: 0.06)
-                                    : DawrakColors.lightCanvas,
+                                    ? accent.withValues(alpha: 0.08)
+                                    : DawrakColors.softSurface(context),
                                 borderRadius: BorderRadius.circular(12),
                                 border: Border.all(
-                                  color: isSelectedFuel ? DawrakColors.primaryTeal : DawrakColors.lightBorder,
+                                  color: isSelectedFuel ? accent : DawrakColors.border(context),
                                 ),
                               ),
                               child: Column(
@@ -1503,17 +1553,17 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                                       fontSize: 12,
                                       fontWeight: FontWeight.w600,
                                       color: lane.canBook && !lane.waitlistOnly
-                                          ? DawrakColors.success
+                                          ? DawrakColors.softSuccessFg(context)
                                           : lane.waitlistOnly
-                                              ? DawrakColors.amberDark
-                                              : DawrakColors.lightTextSecondary,
+                                              ? DawrakColors.softWarningFg(context)
+                                              : DawrakColors.textSecondary(context),
                                     ),
                                   ),
                                   if (lane.maxLitersCar != null) ...[
                                     const SizedBox(height: 2),
                                     Text(
                                       'سقف ${lane.maxLitersCar}/${lane.maxLitersMotorcycle ?? _rules.maxLitersMotorcycle} لتر',
-                                      style: const TextStyle(fontSize: 11, color: DawrakColors.lightTextSecondary),
+                                      style: TextStyle(fontSize: 11, color: DawrakColors.textSecondary(context)),
                                     ),
                                   ],
                                 ],
@@ -1584,10 +1634,10 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                       Row(
                         children: [
                           CircleAvatar(
-                            backgroundColor: DawrakColors.primaryTeal.withValues(alpha: 0.1),
+                            backgroundColor: DawrakColors.accent(context).withValues(alpha: 0.14),
                             child: Icon(
                               v.type == 'car' ? Icons.directions_car : Icons.two_wheeler,
-                              color: DawrakColors.primaryTeal,
+                              color: DawrakColors.accent(context),
                             ),
                           ),
                           const SizedBox(width: 12),
@@ -1600,7 +1650,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                           ),
                           IconButton(
                             tooltip: 'حذف المركبة',
-                            icon: const Icon(Icons.delete_outline, color: DawrakColors.danger),
+                            icon: Icon(Icons.delete_outline, color: DawrakColors.softDangerFg(context)),
                             onPressed: () => _confirmDeleteVehicle(v),
                           ),
                         ],
@@ -1616,7 +1666,9 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                             style: TextStyle(
                               fontSize: 12.5,
                               fontWeight: FontWeight.w700,
-                              color: inCooldown ? DawrakColors.danger : DawrakColors.success,
+                              color: inCooldown
+                                  ? DawrakColors.softDangerFg(context)
+                                  : DawrakColors.softSuccessFg(context),
                             ),
                           ),
                           if (!inCooldown && _selectedVehicleId != v.id)
@@ -1647,6 +1699,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
   // ---------------------------------------------------------------------------
 
   Widget _buildInboxTab() {
+    final accent = DawrakColors.accent(context);
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
@@ -1678,11 +1731,11 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
               (b) => Padding(
                 padding: const EdgeInsets.only(bottom: 10),
                 child: Card(
-                  color: b.isUrgent ? DawrakColors.dangerSoft : null,
+                  color: b.isUrgent ? DawrakColors.softDangerBg(context) : null,
                   child: ListTile(
                     leading: Icon(
                       b.isUrgent ? Icons.campaign : Icons.verified_outlined,
-                      color: b.isUrgent ? DawrakColors.danger : DawrakColors.primaryTeal,
+                      color: b.isUrgent ? DawrakColors.softDangerFg(context) : accent,
                     ),
                     title: Text(b.title, style: const TextStyle(fontWeight: FontWeight.w700)),
                     subtitle: Text('${b.message}\n${_formatDateTime(b.createdAt)}'),
@@ -1706,11 +1759,13 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                 child: ListTile(
                   leading: CircleAvatar(
                     radius: 16,
-                    backgroundColor: n.isUnread ? DawrakColors.primaryTeal : DawrakColors.lightCanvas,
+                    backgroundColor: n.isUnread ? accent : DawrakColors.softSurface(context),
                     child: Icon(
                       Icons.notifications_none,
                       size: 18,
-                      color: n.isUnread ? Colors.white : DawrakColors.lightTextSecondary,
+                      color: n.isUnread
+                          ? (DawrakColors.isDark(context) ? DawrakColors.primaryTealDark : Colors.white)
+                          : DawrakColors.textSecondary(context),
                     ),
                   ),
                   title: Text(n.title, style: const TextStyle(fontWeight: FontWeight.w700)),
@@ -1755,7 +1810,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                         const Divider(height: 18),
                         Text(
                           'رد الإدارة: ${c.reply}',
-                          style: const TextStyle(color: DawrakColors.success, fontWeight: FontWeight.w600),
+                          style: TextStyle(color: DawrakColors.softSuccessFg(context), fontWeight: FontWeight.w600),
                         ),
                       ],
                     ],
@@ -1852,19 +1907,20 @@ class _DriverKpiCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final accent = DawrakColors.accent(context);
     return Card(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(icon, size: 17, color: DawrakColors.primaryTeal),
+            Icon(icon, size: 17, color: accent),
             const SizedBox(height: 6),
-            Text(value, style: DawrakTheme.monoTabular(fontSize: 16, color: DawrakColors.primaryTeal)),
+            Text(value, style: DawrakTheme.monoTabular(fontSize: 16, color: accent)),
             const SizedBox(height: 2),
             Text(
               label,
-              style: const TextStyle(fontSize: 11, color: DawrakColors.lightTextSecondary),
+              style: TextStyle(fontSize: 11, color: DawrakColors.textSecondary(context)),
               overflow: TextOverflow.ellipsis,
             ),
           ],
@@ -1887,13 +1943,15 @@ class _PlatePlaque extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final accent = DawrakColors.accent(context);
+    final dangerFg = DawrakColors.softDangerFg(context);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: DawrakColors.lightCanvas,
+        color: DawrakColors.softSurface(context),
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
-          color: isEmergencyPriority ? DawrakColors.danger : DawrakColors.primaryTeal,
+          color: isEmergencyPriority ? dangerFg : accent,
           width: 1.5,
         ),
       ),
@@ -1905,19 +1963,23 @@ class _PlatePlaque extends StatelessWidget {
             children: [
               Text(
                 vehicleTypeLabel,
-                style: const TextStyle(fontSize: 11.5, color: DawrakColors.lightTextSecondary, fontWeight: FontWeight.w600),
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: DawrakColors.textSecondary(context),
+                  fontWeight: FontWeight.w600,
+                ),
               ),
               if (isEmergencyPriority)
-                const Text(
+                Text(
                   'طوارئ 5%',
-                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: DawrakColors.danger),
+                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: dangerFg),
                 ),
             ],
           ),
           const SizedBox(height: 4),
           Text(
             plateNumber,
-            style: DawrakTheme.displayTitle(fontSize: 17.5, color: DawrakColors.primaryTealDark),
+            style: DawrakTheme.displayTitle(fontSize: 17.5, color: DawrakColors.textPrimary(context)),
           ),
         ],
       ),

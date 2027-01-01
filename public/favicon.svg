@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 50 53" fill="none">
+  <g stroke="#FF2D20" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Left Tall Tower -->
+    <path d="M11.5 3L20.5 8.2L11.5 13.4L2.5 8.2Z" />
+    <path d="M2.5 8.2V39.4L20.5 49.8V39.4L11.5 34.2V13.4" />
+    <path d="M20.5 8.2V29L11.5 34.2" />
+    <!-- Middle Base Connector -->
+    <path d="M20.5 29L29.5 34.2L20.5 39.4" />
+    <path d="M20.5 49.8L38.5 39.4V29" />
+    <!-- Right Cube -->
+    <path d="M38.5 18.6L47.5 23.8L38.5 29L29.5 23.8Z" />
+    <path d="M29.5 23.8V34.2L38.5 39.4L47.5 34.2V23.8" />
+    <path d="M29.5 34.2L20.5 39.4" />
+  </g>
+</svg>

@@ -17,6 +17,7 @@ class LocalStorageService {
   static const String _kCachedStations = 'dawrak_cached_stations';
   static const String _kCachedRules = 'dawrak_cached_rules';
   static const String _kOfflineQueue = 'dawrak_offline_sync_queue';
+  static const String _kVoiceEnabled = 'dawrak_station_voice_enabled';
 
   final SharedPreferences _prefs;
 
@@ -75,6 +76,12 @@ class LocalStorageService {
 
   Future<void> setNightMode(bool value) async {
     await _prefs.setBool(_kNightMode, value);
+  }
+
+  bool get voiceEnabled => _prefs.getBool(_kVoiceEnabled) ?? true;
+
+  Future<void> setVoiceEnabled(bool value) async {
+    await _prefs.setBool(_kVoiceEnabled, value);
   }
 
   // Driver offline QR ticket cache

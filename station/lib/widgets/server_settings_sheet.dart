@@ -143,10 +143,10 @@ class _ServerSettingsSheetBodyState extends State<_ServerSettingsSheetBody> {
             Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: _statusSuccess ? DawrakColors.successSoft : DawrakColors.dangerSoft,
+                color: _statusSuccess ? DawrakColors.softSuccessBg(context) : DawrakColors.softDangerBg(context),
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(
-                  color: _statusSuccess ? DawrakColors.success : DawrakColors.danger,
+                  color: _statusSuccess ? DawrakColors.softSuccessFg(context) : DawrakColors.softDangerFg(context),
                   width: 1,
                 ),
               ),
@@ -154,7 +154,7 @@ class _ServerSettingsSheetBodyState extends State<_ServerSettingsSheetBody> {
                 children: [
                   Icon(
                     _statusSuccess ? Icons.check_circle_outline : Icons.error_outline,
-                    color: _statusSuccess ? DawrakColors.success : DawrakColors.danger,
+                    color: _statusSuccess ? DawrakColors.softSuccessFg(context) : DawrakColors.softDangerFg(context),
                     size: 20,
                   ),
                   const SizedBox(width: 8),
@@ -164,7 +164,7 @@ class _ServerSettingsSheetBodyState extends State<_ServerSettingsSheetBody> {
                       style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
-                        color: _statusSuccess ? DawrakColors.success : DawrakColors.danger,
+                        color: _statusSuccess ? DawrakColors.softSuccessFg(context) : DawrakColors.softDangerFg(context),
                       ),
                     ),
                   ),

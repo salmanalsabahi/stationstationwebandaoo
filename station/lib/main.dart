@@ -145,6 +145,9 @@ class _DawrakAppState extends State<DawrakApp> {
       return AuthScreen(
         storage: widget.storage,
         api: _api,
+        fcmService: widget.fcm,
+        nightMode: _nightMode,
+        onToggleNightMode: _toggleNightMode,
         onAuthenticated: (u) {
           widget.fcm.syncToken(_api).catchError((_) {});
           setState(() => _user = u);
@@ -156,6 +159,8 @@ class _DawrakAppState extends State<DawrakApp> {
       return WebAdminRedirectScreen(
         user: user,
         serverUrl: widget.storage.serverUrl,
+        nightMode: _nightMode,
+        onToggleNightMode: _toggleNightMode,
         onLogout: _handleLogout,
       );
     }
@@ -178,6 +183,8 @@ class _DawrakAppState extends State<DawrakApp> {
       storage: widget.storage,
       api: _api,
       fcmService: widget.fcm,
+      nightMode: _nightMode,
+      onToggleNightMode: _toggleNightMode,
       onLogout: _handleLogout,
     );
   }

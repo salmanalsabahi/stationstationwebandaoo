@@ -9,8 +9,8 @@ import '../services/fcm_service.dart';
 import '../services/local_storage_service.dart';
 import '../services/sync_service.dart';
 import '../theme/dawrak_theme.dart';
-import '../widgets/server_settings_sheet.dart';
 import 'qr_scanner_screen.dart';
+import 'settings_screen.dart';
 
 class StationOpsScreen extends StatefulWidget {
   final AuthUser user;
@@ -64,6 +64,7 @@ class _StationOpsScreenState extends State<StationOpsScreen> {
   @override
   void initState() {
     super.initState();
+    _voiceEnabled = widget.storage.voiceEnabled;
     _initTts();
     widget.syncService.addListener(_onSyncChanged);
     _refreshOverview();
@@ -157,8 +158,28 @@ class _StationOpsScreenState extends State<StationOpsScreen> {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(msg),
+        content: Text(msg, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
         backgroundColor: isError ? DawrakColors.danger : DawrakColors.primaryTeal,
+      ),
+    );
+  }
+
+  void _openSettingsScreen() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => SettingsScreen(
+          user: widget.user,
+          storage: widget.storage,
+          api: widget.api,
+          fcmService: widget.fcmService,
+          nightMode: widget.nightMode,
+          onToggleNightMode: widget.onToggleNightMode,
+          onLogout: widget.onLogout,
+          voiceEnabled: _voiceEnabled,
+          onVoiceChanged: (v) {
+            if (mounted) setState(() => _voiceEnabled = v);
+          },
+        ),
       ),
     );
   }
@@ -197,6 +218,7 @@ class _StationOpsScreenState extends State<StationOpsScreen> {
               backgroundColor: action == 'emergency-stop' || action == 'close'
                   ? DawrakColors.danger
                   : DawrakColors.primaryTeal,
+              foregroundColor: Colors.white,
             ),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('تأكيد'),
@@ -352,16 +374,20 @@ class _StationOpsScreenState extends State<StationOpsScreen> {
                     Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: DawrakColors.successSoft,
+                        color: DawrakColors.softSuccessBg(ctx),
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: DawrakColors.success),
+                        border: Border.all(color: DawrakColors.softSuccessFg(ctx)),
                       ),
                       child: Text(
                         'معاينة الدفعات: ${previewPlan!['totalBatches']} دفعة · '
                         'سيارات: ${(previewPlan!['car']?['totalVehicles'] ?? 0)} · '
                         'دراجات: ${(previewPlan!['motorcycle']?['totalVehicles'] ?? 0)} · '
                         'احتياطي الطوارئ: ${(previewPlan!['emergency']?['reserveLiters'] ?? 0)} لتر',
-                        style: const TextStyle(color: DawrakColors.success, fontWeight: FontWeight.w700, fontSize: 13),
+                        style: TextStyle(
+                          color: DawrakColors.softSuccessFg(ctx),
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13,
+                        ),
                       ),
                     ),
                   ],
@@ -657,7 +683,10 @@ class _StationOpsScreenState extends State<StationOpsScreen> {
               ),
               const SizedBox(height: 16),
               ElevatedButton(
-                style: ElevatedButton.styleFrom(backgroundColor: DawrakColors.warning),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: DawrakColors.warning,
+                  foregroundColor: Colors.white,
+                ),
                 onPressed: submitting
                     ? null
                     : () async {
@@ -779,7 +808,7 @@ class _StationOpsScreenState extends State<StationOpsScreen> {
             onPressed: widget.onToggleNightMode,
             icon: Icon(
               widget.nightMode ? Icons.wb_sunny_outlined : Icons.dark_mode_outlined,
-              color: widget.nightMode ? DawrakColors.amberAccent : DawrakColors.primaryTeal,
+              color: DawrakColors.accent(context),
             ),
           ),
           IconButton(
@@ -788,9 +817,9 @@ class _StationOpsScreenState extends State<StationOpsScreen> {
             icon: const Icon(Icons.refresh),
           ),
           IconButton(
-            tooltip: 'إعدادات السيرفر',
-            onPressed: () => showServerSettingsSheet(context, storage: widget.storage, api: widget.api),
-            icon: const Icon(Icons.settings_ethernet),
+            tooltip: 'الإعدادات',
+            onPressed: _openSettingsScreen,
+            icon: const Icon(Icons.settings_outlined),
           ),
           IconButton(
             tooltip: 'تسجيل الخروج',
@@ -803,7 +832,7 @@ class _StationOpsScreenState extends State<StationOpsScreen> {
         children: [
           if (!widget.syncService.isOnline || pendingSync > 0)
             Material(
-              color: !widget.syncService.isOnline ? DawrakColors.warningSoft : DawrakColors.primaryTeal,
+              color: !widget.syncService.isOnline ? DawrakColors.softWarningBg(context) : DawrakColors.primaryTeal,
               child: InkWell(
                 onTap: () => setState(() => _tabIndex = 3),
                 child: Padding(
@@ -813,7 +842,7 @@ class _StationOpsScreenState extends State<StationOpsScreen> {
                       Icon(
                         !widget.syncService.isOnline ? Icons.wifi_off : Icons.sync,
                         size: 18,
-                        color: !widget.syncService.isOnline ? DawrakColors.amberDark : Colors.white,
+                        color: !widget.syncService.isOnline ? DawrakColors.softWarningFg(context) : Colors.white,
                       ),
                       const SizedBox(width: 8),
                       Expanded(
@@ -824,7 +853,7 @@ class _StationOpsScreenState extends State<StationOpsScreen> {
                           style: TextStyle(
                             fontSize: 12.5,
                             fontWeight: FontWeight.w700,
-                            color: !widget.syncService.isOnline ? DawrakColors.amberDark : Colors.white,
+                            color: !widget.syncService.isOnline ? DawrakColors.softWarningFg(context) : Colors.white,
                           ),
                         ),
                       ),
@@ -837,9 +866,12 @@ class _StationOpsScreenState extends State<StationOpsScreen> {
           if (_error != null)
             Container(
               width: double.infinity,
-              color: DawrakColors.dangerSoft,
+              color: DawrakColors.softDangerBg(context),
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              child: Text(_error!, style: const TextStyle(color: DawrakColors.danger, fontSize: 13)),
+              child: Text(
+                _error!,
+                style: TextStyle(color: DawrakColors.softDangerFg(context), fontSize: 13),
+              ),
             ),
           Expanded(
             child: _loading && _overview == null
@@ -1205,14 +1237,18 @@ class _StationOpsScreenState extends State<StationOpsScreen> {
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                             decoration: BoxDecoration(
-                              color: graceRem.inSeconds <= 180 ? DawrakColors.dangerSoft : DawrakColors.successSoft,
+                              color: graceRem.inSeconds <= 180
+                                  ? DawrakColors.softDangerBg(context)
+                                  : DawrakColors.softSuccessBg(context),
                               borderRadius: BorderRadius.circular(10),
                             ),
                             child: Text(
                               graceRem.inSeconds <= 0 ? 'انتهت المهلة' : 'مهلة ${_formatMmSs(graceRem)}',
                               style: DawrakTheme.monoTabular(
                                 fontSize: 13,
-                                color: graceRem.inSeconds <= 180 ? DawrakColors.danger : DawrakColors.success,
+                                color: graceRem.inSeconds <= 180
+                                    ? DawrakColors.softDangerFg(context)
+                                    : DawrakColors.softSuccessFg(context),
                               ),
                             ),
                           ),
@@ -1239,10 +1275,10 @@ class _StationOpsScreenState extends State<StationOpsScreen> {
                       child: LinearProgressIndicator(
                         value: fillRatio,
                         minHeight: 6,
-                        backgroundColor: DawrakColors.lightCanvas,
+                        backgroundColor: DawrakColors.softSurface(context),
                         color: b.status == 'called' || b.status == 'receiving'
                             ? DawrakColors.success
-                            : DawrakColors.primaryTeal,
+                            : DawrakColors.accent(context),
                       ),
                     ),
                   ],
@@ -1281,7 +1317,10 @@ class _StationOpsScreenState extends State<StationOpsScreen> {
             Text('نطق رقم اللوحة صوتياً بالعربية', style: Theme.of(context).textTheme.bodyLarge),
             Switch(
               value: _voiceEnabled,
-              onChanged: (v) => setState(() => _voiceEnabled = v),
+              onChanged: (v) {
+                setState(() => _voiceEnabled = v);
+                widget.storage.setVoiceEnabled(v);
+              },
             ),
           ],
         ),
@@ -1303,7 +1342,9 @@ class _StationOpsScreenState extends State<StationOpsScreen> {
                     avatar: Icon(
                       bk.vehicleType == 'car' ? Icons.directions_car : Icons.two_wheeler,
                       size: 16,
-                      color: bk.isEmergencyPriority ? DawrakColors.danger : DawrakColors.primaryTeal,
+                      color: bk.isEmergencyPriority
+                          ? DawrakColors.softDangerFg(context)
+                          : DawrakColors.accent(context),
                     ),
                     label: Text('#${bk.queueNumber} · ${bk.plateNumber} (${bk.manualCode})'),
                     onPressed: () => _pickBookingForVerification(bk),
@@ -1438,7 +1479,7 @@ class _StationOpsScreenState extends State<StationOpsScreen> {
       children: [
         OutlinedButton.icon(
           onPressed: _openManualExceptionSheet,
-          icon: const Icon(Icons.edit_note, color: DawrakColors.amberDark),
+          icon: Icon(Icons.edit_note, color: DawrakColors.softWarningFg(context)),
           label: const Text('تسجيل استثناء يدوي خارج الدور (بسبب مكتوب)'),
         ),
         const SizedBox(height: 16),
@@ -1477,10 +1518,10 @@ class _StationOpsScreenState extends State<StationOpsScreen> {
                         style: TextStyle(
                           fontSize: 12.5,
                           color: a.status == 'synced'
-                              ? DawrakColors.success
+                              ? DawrakColors.softSuccessFg(context)
                               : a.status == 'conflict'
-                                  ? DawrakColors.danger
-                                  : DawrakColors.amberDark,
+                                  ? DawrakColors.softDangerFg(context)
+                                  : DawrakColors.softWarningFg(context),
                         ),
                       ),
                       trailing: IconButton(
@@ -1538,10 +1579,10 @@ class _StationOpsScreenState extends State<StationOpsScreen> {
                           style: TextStyle(
                             fontWeight: FontWeight.w700,
                             color: bk.status == 'arrived'
-                                ? DawrakColors.success
+                                ? DawrakColors.softSuccessFg(context)
                                 : bk.status == 'called'
-                                    ? DawrakColors.amberDark
-                                    : DawrakColors.danger,
+                                    ? DawrakColors.softWarningFg(context)
+                                    : DawrakColors.softDangerFg(context),
                           ),
                         ),
                       ],
@@ -1594,10 +1635,10 @@ class _StationOpsScreenState extends State<StationOpsScreen> {
                     child: ListTile(
                       leading: CircleAvatar(
                         backgroundColor: r.isManualException
-                            ? DawrakColors.warningSoft
+                            ? DawrakColors.softWarningBg(context)
                             : r.isEmergencyPriority
-                                ? DawrakColors.dangerSoft
-                                : DawrakColors.successSoft,
+                                ? DawrakColors.softDangerBg(context)
+                                : DawrakColors.softSuccessBg(context),
                         child: Icon(
                           r.isManualException
                               ? Icons.edit_note
@@ -1606,10 +1647,10 @@ class _StationOpsScreenState extends State<StationOpsScreen> {
                                   : Icons.local_gas_station,
                           size: 18,
                           color: r.isManualException
-                              ? DawrakColors.amberDark
+                              ? DawrakColors.softWarningFg(context)
                               : r.isEmergencyPriority
-                                  ? DawrakColors.danger
-                                  : DawrakColors.success,
+                                  ? DawrakColors.softDangerFg(context)
+                                  : DawrakColors.softSuccessFg(context),
                         ),
                       ),
                       title: Text('${r.plateNumber} · ${r.liters} لتر', style: const TextStyle(fontWeight: FontWeight.w700)),
@@ -1661,7 +1702,7 @@ class _OpsKpiTile extends StatelessWidget {
           children: [
             Text(label, style: Theme.of(context).textTheme.bodyMedium?.copyWith(fontSize: 11.5)),
             const SizedBox(height: 4),
-            Text(value, style: DawrakTheme.monoTabular(fontSize: 18, color: DawrakColors.primaryTeal)),
+            Text(value, style: DawrakTheme.monoTabular(fontSize: 18, color: DawrakColors.accent(context))),
             const SizedBox(height: 2),
             Text(sub, style: Theme.of(context).textTheme.bodyMedium?.copyWith(fontSize: 11)),
           ],
@@ -1699,7 +1740,7 @@ class _QuotaBurnGauge extends StatelessWidget {
                 if (regularFlex > 0)
                   Expanded(
                     flex: regularFlex,
-                    child: Container(color: DawrakColors.primaryTeal),
+                    child: Container(color: DawrakColors.accent(context)),
                   ),
                 if (emergencyFlex > 0)
                   Expanded(
@@ -1709,7 +1750,7 @@ class _QuotaBurnGauge extends StatelessWidget {
                 if (remainingFlex > 0)
                   Expanded(
                     flex: remainingFlex,
-                    child: Container(color: DawrakColors.lightBorder),
+                    child: Container(color: DawrakColors.border(context)),
                   ),
               ],
             ),
@@ -1725,7 +1766,7 @@ class _QuotaBurnGauge extends StatelessWidget {
             ),
             Text(
               'المتبقي ${(alloc.remainingLiters / total * 100).toStringAsFixed(0)}%',
-              style: DawrakTheme.monoTabular(fontSize: 11.5, color: DawrakColors.success),
+              style: DawrakTheme.monoTabular(fontSize: 11.5, color: DawrakColors.softSuccessFg(context)),
             ),
           ],
         ),

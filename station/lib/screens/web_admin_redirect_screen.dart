@@ -6,22 +6,37 @@ import '../theme/dawrak_theme.dart';
 class WebAdminRedirectScreen extends StatelessWidget {
   final AuthUser user;
   final String serverUrl;
+  final bool nightMode;
+  final VoidCallback onToggleNightMode;
   final VoidCallback onLogout;
 
   const WebAdminRedirectScreen({
     super.key,
     required this.user,
     required this.serverUrl,
+    required this.nightMode,
+    required this.onToggleNightMode,
     required this.onLogout,
   });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final accent = DawrakColors.accent(context);
+    final border = DawrakColors.border(context);
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('لوحة شركة النفط'),
         actions: [
+          IconButton(
+            tooltip: nightMode ? 'الوضع النهاري' : 'الوضع الليلي',
+            onPressed: onToggleNightMode,
+            icon: Icon(
+              nightMode ? Icons.wb_sunny_outlined : Icons.dark_mode_outlined,
+              color: accent,
+            ),
+          ),
           IconButton(
             tooltip: 'تسجيل الخروج',
             onPressed: onLogout,
@@ -40,7 +55,7 @@ class WebAdminRedirectScreen extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    const Icon(Icons.laptop_mac_outlined, size: 48, color: DawrakColors.primaryTeal),
+                    Icon(Icons.laptop_mac_outlined, size: 48, color: accent),
                     const SizedBox(height: 16),
                     Text(
                       'مرحباً ${user.name}',
@@ -57,15 +72,15 @@ class WebAdminRedirectScreen extends StatelessWidget {
                     Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: DawrakColors.lightCanvas,
+                        color: DawrakColors.softSurface(context),
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: DawrakColors.lightBorder),
+                        border: Border.all(color: border),
                       ),
                       child: Directionality(
                         textDirection: TextDirection.ltr,
                         child: Text(
                           serverUrl,
-                          style: DawrakTheme.monoTabular(fontSize: 13, color: DawrakColors.primaryTeal),
+                          style: DawrakTheme.monoTabular(fontSize: 13, color: accent),
                           textAlign: TextAlign.center,
                         ),
                       ),
