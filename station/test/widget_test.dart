@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:station/main.dart';
+import 'package:station/services/fcm_service.dart';
 import 'package:station/services/local_storage_service.dart';
 
 void main() {
@@ -8,7 +9,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final storage = await LocalStorageService.init();
 
-    await tester.pumpWidget(DawrakApp(storage: storage));
+    await tester.pumpWidget(DawrakApp(storage: storage, fcm: FcmService()));
     await tester.pumpAndSettle();
 
     expect(find.text('دورك'), findsOneWidget);
