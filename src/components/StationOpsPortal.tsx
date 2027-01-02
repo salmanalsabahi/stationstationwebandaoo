@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertOctagon,
+  BellRing,
   Calculator,
   Camera,
   CheckCircle2,
@@ -308,6 +309,18 @@ export function StationOpsPortal({ user, overrideStationId, nightMode, onToggleN
       await loadOverview();
     } catch (err) {
       setMsg({ type: 'err', text: err instanceof ApiError ? err.message : 'تعذر نداء الدفعة.' });
+    }
+  };
+
+  const handleNotifySingleDriver = async (bookingId: number) => {
+    setMsg(null);
+    try {
+      const res = await apiRequest<{ ok: true; message: string }>(`/api/v1/station/bookings/${bookingId}/notify`, {
+        method: 'POST',
+      });
+      setMsg({ type: 'ok', text: res.message });
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof ApiError ? err.message : 'تعذر إرسال نداء الحضور.' });
     }
   };
 
@@ -1031,6 +1044,16 @@ export function StationOpsPortal({ user, overrideStationId, nightMode, onToggleN
                           >
                             {bk.status === 'arrived' ? 'واصل ومطابق' : bk.status === 'called' ? 'مُنادى' : 'غائب'}
                           </span>
+                          {bk.status === 'called' && (
+                            <button
+                              type="button"
+                              onClick={() => handleNotifySingleDriver(bk.id)}
+                              className="min-h-[38px] inline-flex items-center gap-1 rounded-lg bg-amber-500/15 border border-amber-500/40 px-2.5 py-1.5 text-xs font-bold text-amber-800 dark:text-amber-300 hover:bg-amber-500/25 cursor-pointer"
+                            >
+                              <BellRing className="h-3.5 w-3.5" />
+                              إشعار حضور
+                            </button>
+                          )}
                           {bk.status === 'called' && (
                             <button
                               type="button"

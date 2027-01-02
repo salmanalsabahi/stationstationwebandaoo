@@ -344,6 +344,11 @@ class ApiClient {
     return (res['message'] ?? 'تم نداء الدفعة.').toString();
   }
 
+  Future<String> notifySingleBooking(int bookingId) async {
+    final res = await _request('POST', '/api/v1/station/bookings/$bookingId/notify');
+    return (res['message'] ?? 'تم إرسال إشعار الحضور للسائق بنجاح.').toString();
+  }
+
   Future<({BookingDetail booking, String message})> verifyArrival({
     required String code,
     required String plateNumber,

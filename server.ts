@@ -1022,6 +1022,80 @@ app.post(
 );
 
 app.post(
+  '/api/v1/station/bookings/:id/notify',
+  requireAuth,
+  requireRoles('station_staff', 'station_manager', 'admin'),
+  async (req: AuthedRequest, res: Response) => {
+    try {
+      const bookingId = Number(req.params.id);
+      if (!Number.isFinite(bookingId) || bookingId <= 0) {
+        throw new DomainError(400, 'INVALID_BOOKING', 'معرف الحجز غير صالح.');
+      }
+      const booking = await dbGet<{
+        id: number;
+        user_id: number;
+        station_id: number;
+        status: string;
+        queue_number: number;
+        manual_code: string;
+        plate_number: string;
+        station_name: string;
+        driver_name: string;
+      }>(
+        `SELECT bk.id, bk.user_id, bk.station_id, bk.status, bk.queue_number, bk.manual_code,
+                v.plate_number, s.name as station_name, u.name as driver_name
+         FROM bookings bk
+         JOIN vehicles v ON v.id = bk.vehicle_id
+         JOIN stations s ON s.id = bk.station_id
+         JOIN users u ON u.id = bk.user_id
+         WHERE bk.id = ?`,
+        bookingId
+      );
+      if (!booking) {
+        throw new DomainError(404, 'BOOKING_NOT_FOUND', 'الحجز غير موجود.');
+      }
+      if (req.user!.role !== 'admin' && req.user!.station_id !== booking.station_id) {
+        throw new DomainError(403, 'FORBIDDEN', 'لا تملك صلاحية تنبيه سائق في محطة أخرى.');
+      }
+      if (['completed', 'cancelled', 'expired', 'no_show'].includes(booking.status)) {
+        throw new DomainError(400, 'BOOKING_INACTIVE', 'لا يمكن إرسال نداء حضور لحجز منتهٍ أو مكتمل.');
+      }
+
+      const customMsg = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+      const title = 'نداء خاص بدورك — توجه للمحطة الآن';
+      const body =
+        customMsg ||
+        `المركبة ${booking.plate_number} في ${booking.station_name} (دور #${booking.queue_number} · الرمز ${booking.manual_code}): حان دورك للتعبئة، يرجى الحضور إلى المحطة الآن.`;
+
+      await createNotification({
+        userId: booking.user_id,
+        type: 'batch_called',
+        title,
+        body,
+        relatedBookingId: booking.id,
+      });
+
+      await writeAuditLog({
+        actorId: req.user!.id,
+        actorName: req.user!.name,
+        actorRole: req.user!.role,
+        action: 'NOTIFY_SINGLE_DRIVER',
+        entity: 'booking',
+        entityId: booking.id,
+        details: `تنبيه حضور فردي للسائق ${booking.driver_name} (${booking.plate_number})`,
+      });
+
+      res.json({
+        ok: true,
+        message: `تم إرسال إشعار الحضور المباشر إلى ${booking.driver_name} (${booking.plate_number}).`,
+      });
+    } catch (err) {
+      handleRouteError(res, err);
+    }
+  }
+);
+
+app.post(
   '/api/v1/station/manual-exception',
   requireAuth,
   requireRoles('station_staff', 'station_manager', 'admin'),
@@ -1380,6 +1454,50 @@ app.patch('/api/v1/admin/broadcast/:id/deactivate', requireAuth, requireRoles('a
     const id = Number(req.params.id);
     await dbRun(`UPDATE broadcasts SET active = 0 WHERE id = ?`, id);
     res.json({ ok: true });
+  } catch (err) {
+    handleRouteError(res, err);
+  }
+});
+
+app.post('/api/v1/admin/users/:id/notify', requireAuth, requireRoles('admin', 'support'), async (req: AuthedRequest, res: Response) => {
+  try {
+    const targetUserId = Number(req.params.id);
+    const { title, message, severity } = req.body ?? {};
+    if (!Number.isFinite(targetUserId) || targetUserId <= 0) {
+      throw new DomainError(400, 'INVALID_USER', 'معرف المستخدم غير صالح.');
+    }
+    if (typeof title !== 'string' || title.trim().length < 2 || typeof message !== 'string' || message.trim().length < 3) {
+      throw new DomainError(400, 'INVALID_NOTIFICATION', 'يرجى كتابة عنوان ونص الإشعار بشكل واضح.');
+    }
+    const targetUser = await dbGet<{ id: number; name: string; status: string }>(
+      `SELECT id, name, status FROM users WHERE id = ?`,
+      targetUserId
+    );
+    if (!targetUser) {
+      throw new DomainError(404, 'USER_NOT_FOUND', 'المستخدم غير موجود.');
+    }
+
+    await createNotification({
+      userId: targetUser.id,
+      type: severity === 'urgent' ? 'official_urgent' : 'direct_notice',
+      title: title.trim(),
+      body: message.trim(),
+    });
+
+    await writeAuditLog({
+      actorId: req.user!.id,
+      actorName: req.user!.name,
+      actorRole: req.user!.role,
+      action: 'NOTIFY_SINGLE_USER',
+      entity: 'user',
+      entityId: targetUser.id,
+      details: `إشعار فردي مباشر إلى ${targetUser.name}: ${title.trim()}`,
+    });
+
+    res.status(201).json({
+      ok: true,
+      message: `تم إرسال الإشعار المباشر إلى ${targetUser.name} بنجاح.`,
+    });
   } catch (err) {
     handleRouteError(res, err);
   }

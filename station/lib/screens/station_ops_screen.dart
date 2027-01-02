@@ -50,6 +50,7 @@ class _StationOpsScreenState extends State<StationOpsScreen> {
   StationOverview? _overview;
   List<BroadcastItem> _broadcasts = [];
   final Set<int> _dismissedBroadcastIds = {};
+  final Set<int> _notifyingBookingIds = {};
   BookingDetail? _lastVerifiedBooking;
   String _batchVehicleFilter = 'all'; // all | car | motorcycle
 
@@ -1615,6 +1616,36 @@ class _StationOpsScreenState extends State<StationOpsScreen> {
                             ),
                           ),
                         ],
+                      ),
+                      const SizedBox(height: 8),
+                      OutlinedButton.icon(
+                        onPressed: _notifyingBookingIds.contains(bk.id)
+                            ? null
+                            : () async {
+                                setState(() => _notifyingBookingIds.add(bk.id));
+                                try {
+                                  await HapticFeedback.selectionClick();
+                                  final msg = await widget.api.notifySingleBooking(bk.id);
+                                  _showSnack(msg);
+                                } catch (e) {
+                                  _showSnack(e.toString(), isError: true);
+                                } finally {
+                                  if (mounted) {
+                                    setState(() => _notifyingBookingIds.remove(bk.id));
+                                  }
+                                }
+                              },
+                        icon: Icon(
+                          _notifyingBookingIds.contains(bk.id)
+                              ? Icons.hourglass_top
+                              : Icons.notifications_active_outlined,
+                          size: 18,
+                        ),
+                        label: Text(
+                          _notifyingBookingIds.contains(bk.id)
+                              ? 'جارٍ إرسال إشعار الحضور...'
+                              : 'إرسال إشعار حضور للسائق',
+                        ),
                       ),
                     ],
                   ],

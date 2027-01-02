@@ -5,6 +5,7 @@ import {
   ArrowRight,
   ArrowUpRight,
   BarChart3,
+  BellRing,
   Building2,
   CheckCircle2,
   ChevronDown,
@@ -435,10 +436,12 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
   const [reportData, setReportData] = useState<ReportsData | null>(null);
   const [reportLoading, setReportLoading] = useState(false);
 
-  // Broadcast form
+  // Broadcast & Direct User Notification form
   const [bcTitle, setBcTitle] = useState('');
   const [bcMessage, setBcMessage] = useState('');
-  const [bcAudience, setBcAudience] = useState<'all' | 'drivers' | 'stations'>('all');
+  const [bcAudience, setBcAudience] = useState<'all' | 'drivers' | 'stations' | 'single'>('all');
+  const [bcTargetUserId, setBcTargetUserId] = useState('');
+  const [bcUserSearch, setBcUserSearch] = useState('');
   const [bcSeverity, setBcSeverity] = useState<'info' | 'urgent'>('info');
   const [bcSending, setBcSending] = useState(false);
 
@@ -446,6 +449,7 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
   const [searchQuery, setSearchQuery] = useState('');
   const [bookingStatusFilter, setBookingStatusFilter] = useState<string>('all');
   const [bookingsResult, setBookingsResult] = useState<Array<Record<string, unknown>>>([]);
+  const [notifyingBookingId, setNotifyingBookingId] = useState<number | null>(null);
 
   // Complaints
   const [complaints, setComplaints] = useState<Complaint[]>([]);
@@ -502,7 +506,7 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
       }
       setComplaints(cpRes.complaints);
 
-      if (tab === 'users') {
+      if (tab === 'users' || (tab === 'broadcasts' && usersList.length === 0)) {
         const uRes = await apiRequest<{
           ok: true;
           users: AdminUserRow[];
@@ -512,6 +516,10 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
         setUsersList(uRes.users);
         setActiveAdminCount(uRes.activeAdminCount);
         setVehiclesList(uRes.vehicles);
+        if (!bcTargetUserId && uRes.users.length > 0) {
+          const firstDriver = uRes.users.find((u) => u.role === 'driver') ?? uRes.users[0];
+          setBcTargetUserId(String(firstDriver.id));
+        }
         const drafts: Record<number, { role: string; status: string; stationId: string }> = {};
         for (const u of uRes.users) {
           drafts[u.id] = {
@@ -794,26 +802,60 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
     setMsg(null);
     setBcSending(true);
     try {
-      const res = await apiRequest<{ ok: true; notifiedCount: number }>('/api/v1/admin/broadcast', {
-        method: 'POST',
-        body: {
-          title: bcTitle,
-          message: bcMessage,
-          audience: bcAudience,
-          severity: bcSeverity,
-        },
-      });
-      setBcTitle('');
-      setBcMessage('');
-      setMsg({
-        type: 'ok',
-        text: `تم بث التعميم الرسمي بنجاح وإرسال تنبيه مباشر إلى ${res.notifiedCount} مستخدم.`,
-      });
+      if (bcAudience === 'single') {
+        if (!bcTargetUserId) {
+          setMsg({ type: 'err', text: 'يرجى اختيار الشخص المستهدف أولاً.' });
+          setBcSending(false);
+          return;
+        }
+        const res = await apiRequest<{ ok: true; message: string }>(`/api/v1/admin/users/${bcTargetUserId}/notify`, {
+          method: 'POST',
+          body: {
+            title: bcTitle,
+            message: bcMessage,
+            severity: bcSeverity,
+          },
+        });
+        setBcTitle('');
+        setBcMessage('');
+        setMsg({ type: 'ok', text: res.message });
+      } else {
+        const res = await apiRequest<{ ok: true; notifiedCount: number }>('/api/v1/admin/broadcast', {
+          method: 'POST',
+          body: {
+            title: bcTitle,
+            message: bcMessage,
+            audience: bcAudience,
+            severity: bcSeverity,
+          },
+        });
+        setBcTitle('');
+        setBcMessage('');
+        setMsg({
+          type: 'ok',
+          text: `تم بث التعميم الرسمي بنجاح وإرسال تنبيه مباشر إلى ${res.notifiedCount} مستخدم.`,
+        });
+      }
       await loadTabData();
     } catch (err) {
-      setMsg({ type: 'err', text: err instanceof ApiError ? err.message : 'تعذر نشر التعميم.' });
+      setMsg({ type: 'err', text: err instanceof ApiError ? err.message : 'تعذر إرسال الإشعار.' });
     } finally {
       setBcSending(false);
+    }
+  };
+
+  const handleNotifySingleBooking = async (bookingId: number) => {
+    setMsg(null);
+    setNotifyingBookingId(bookingId);
+    try {
+      const res = await apiRequest<{ ok: true; message: string }>(`/api/v1/station/bookings/${bookingId}/notify`, {
+        method: 'POST',
+      });
+      setMsg({ type: 'ok', text: res.message });
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof ApiError ? err.message : 'تعذر إرسال إشعار الحضور.' });
+    } finally {
+      setNotifyingBookingId(null);
     }
   };
 
@@ -3079,18 +3121,21 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
                       <th className="py-2.5 text-right">المحطة</th>
                       <th className="py-2.5 text-right">الرمز اليدوي</th>
                       <th className="py-2.5 text-right">الحالة</th>
+                      <th className="py-2.5 text-left">نداء فردي</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {filteredBookings.length === 0 ? (
                       <tr>
-                        <td colSpan={6} className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                        <td colSpan={7} className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
                           لا توجد حجوزات مطابقة لعوامل التصفية الحالية.
                         </td>
                       </tr>
                     ) : (
                       filteredBookings.map((b) => {
                         const rawStatus = String(b.status);
+                        const bookingId = Number(b.id);
+                        const canNotifySingle = ['waiting', 'booked', 'waitlisted', 'called', 'arrived'].includes(rawStatus);
                         const statusMeta = BOOKING_STATUS_AR[rawStatus] || {
                           label: rawStatus,
                           cls: 'text-slate-700 dark:text-slate-200',
@@ -3105,6 +3150,21 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
                             <td className="py-2.5">{String(b.station_name)}</td>
                             <td className="py-2.5 font-mono-code">{String(b.manual_code)}</td>
                             <td className={`py-2.5 font-semibold ${statusMeta.cls}`}>{statusMeta.label}</td>
+                            <td className="py-2.5 text-left">
+                              {canNotifySingle ? (
+                                <button
+                                  type="button"
+                                  disabled={notifyingBookingId === bookingId}
+                                  onClick={() => handleNotifySingleBooking(bookingId)}
+                                  className="min-h-[34px] inline-flex items-center gap-1.5 rounded-lg bg-[#0D6E6E]/10 dark:bg-[#E5A93C]/15 border border-[#0D6E6E]/25 dark:border-[#E5A93C]/35 px-2.5 py-1 text-xs font-bold text-[#0D6E6E] dark:text-[#E5A93C] hover:bg-[#0D6E6E] hover:text-white dark:hover:bg-[#E5A93C] dark:hover:text-[#0F242D] transition-colors cursor-pointer disabled:opacity-50"
+                                >
+                                  <BellRing className="h-3.5 w-3.5" />
+                                  {notifyingBookingId === bookingId ? 'جاري الإرسال...' : 'نداء للحضور'}
+                                </button>
+                              ) : (
+                                <span className="text-xs text-slate-400">—</span>
+                              )}
+                            </td>
                           </tr>
                         );
                       })
@@ -3163,12 +3223,13 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
                     <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">الفئة المستهدفة</label>
                     <select
                       value={bcAudience}
-                      onChange={(e) => setBcAudience(e.target.value as 'all' | 'drivers' | 'stations')}
+                      onChange={(e) => setBcAudience(e.target.value as 'all' | 'drivers' | 'stations' | 'single')}
                       className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm"
                     >
                       <option value="all">الجميع (سائقون ومحطات)</option>
                       <option value="drivers">السائقون فقط</option>
                       <option value="stations">موظفو المحطات فقط</option>
+                      <option value="single">شخص محدد (إشعار فردي مباشر)</option>
                     </select>
                   </div>
                   <div>
@@ -3184,13 +3245,52 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
                   </div>
                 </div>
 
+                {bcAudience === 'single' && (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/60 p-3 space-y-2.5">
+                    <label className="block text-xs font-semibold text-[#0F242D] dark:text-white">
+                      اختر العميل أو الموظف المستهدف
+                    </label>
+                    <input
+                      type="text"
+                      value={bcUserSearch}
+                      onChange={(e) => setBcUserSearch(e.target.value)}
+                      placeholder="ابحث بالاسم أو رقم الهاتف..."
+                      className="w-full min-h-[38px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-xs"
+                    />
+                    <select
+                      value={bcTargetUserId}
+                      onChange={(e) => setBcTargetUserId(e.target.value)}
+                      className="w-full min-h-[40px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-xs"
+                    >
+                      {usersList
+                        .filter((u) => {
+                          const q = bcUserSearch.trim().toLowerCase();
+                          if (!q) return true;
+                          return u.name.toLowerCase().includes(q) || u.phone.toLowerCase().includes(q);
+                        })
+                        .slice(0, 80)
+                        .map((u) => (
+                          <option key={u.id} value={u.id}>
+                            {u.name} · {u.phone} ({ROLE_AR[u.role] ?? u.role})
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                )}
+
                 <button
                   type="submit"
                   disabled={bcSending}
                   className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#0D6E6E] hover:bg-[#095959] px-5 py-2 text-sm font-bold text-white disabled:opacity-50 cursor-pointer"
                 >
                   <Send className="h-4 w-4" />
-                  <span>{bcSending ? 'جاري النشر...' : 'اعتماد وبث التعميم الآن'}</span>
+                  <span>
+                    {bcSending
+                      ? 'جاري الإرسال...'
+                      : bcAudience === 'single'
+                      ? 'إرسال الإشعار للشخص المحدد الآن'
+                      : 'اعتماد وبث التعميم الآن'}
+                  </span>
                 </button>
               </form>
             )}
