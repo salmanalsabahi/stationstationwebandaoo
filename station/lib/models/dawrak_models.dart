@@ -856,6 +856,54 @@ class OfflineAction {
       };
 }
 
+class MobileAppConfig {
+  final String googlePlayUrl;
+  final String appStoreUrl;
+  final String apkUrl;
+  final String huaweiUrl;
+  final String latestVersion;
+  final int latestBuild;
+  final bool forceUpdate;
+  final String releaseNotes;
+  final String policyTerms;
+
+  const MobileAppConfig({
+    required this.googlePlayUrl,
+    required this.appStoreUrl,
+    required this.apkUrl,
+    required this.huaweiUrl,
+    required this.latestVersion,
+    required this.latestBuild,
+    required this.forceUpdate,
+    required this.releaseNotes,
+    this.policyTerms = '',
+  });
+
+  String? get bestDownloadUrl {
+    if (apkUrl.isNotEmpty) return apkUrl;
+    if (googlePlayUrl.isNotEmpty) return googlePlayUrl;
+    if (huaweiUrl.isNotEmpty) return huaweiUrl;
+    if (appStoreUrl.isNotEmpty) return appStoreUrl;
+    return null;
+  }
+
+  String get shareUrl => bestDownloadUrl ?? 'https://station.ishaqai.io/download';
+
+  factory MobileAppConfig.fromJson(Map<String, dynamic> json) {
+    return MobileAppConfig(
+      googlePlayUrl: (json['googlePlayUrl'] ?? '').toString().trim(),
+      appStoreUrl: (json['appStoreUrl'] ?? '').toString().trim(),
+      apkUrl: (json['apkUrl'] ?? '').toString().trim(),
+      huaweiUrl: (json['huaweiUrl'] ?? '').toString().trim(),
+      latestVersion: (json['latestVersion'] ?? '1.0.0').toString().trim(),
+      latestBuild: _asInt(json['latestBuild'], 1),
+      forceUpdate: json['forceUpdate'] == true || json['forceUpdate'] == 1,
+      releaseNotes: (json['releaseNotes'] ?? '').toString().trim(),
+      policyTerms: (json['policyTerms'] ?? '').toString().trim(),
+    );
+  }
+}
+
 int _asInt(dynamic value, [int fallback = 0]) {
   if (value == null) return fallback;
   if (value is int) return value;

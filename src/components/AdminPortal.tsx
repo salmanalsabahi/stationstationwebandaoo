@@ -12,15 +12,20 @@ import {
   ChevronUp,
   ClipboardList,
   Clock,
+  Copy,
   Download,
+  ExternalLink,
   FileSearch,
   Flame,
   Fuel,
+  Globe,
   Home,
+  KeyRound,
   Layers,
   Megaphone,
   MessageSquareWarning,
   Pause,
+  Pencil,
   Play,
   Plus,
   Printer,
@@ -30,17 +35,22 @@ import {
   ShieldAlert,
   ShieldCheck,
   ShieldOff,
+  Smartphone,
   Trash2,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import { apiRequest, ApiError } from '../api';
-import type { AllocationPreview, AuthUser, Complaint } from '../types';
+import type { AllocationPreview, AuthUser, Complaint, MobileAppConfig } from '../types';
 import { StationOpsPortal } from './StationOpsPortal';
 import { WorkspaceShell, type SidebarNavItem } from './WorkspaceShell';
 
 interface AdminPortalProps {
   user: AuthUser;
+  onUserUpdated?: (u: AuthUser) => void;
+  companyName?: string;
+  companyTagline?: string;
   nightMode: boolean;
   onToggleNightMode: () => void;
   onLogout: () => void;
@@ -58,6 +68,7 @@ type AdminTab =
   | 'broadcasts'
   | 'audit'
   | 'stress_test'
+  | 'mobile_app'
   | 'settings';
 
 interface StressTestReport {
@@ -301,7 +312,15 @@ function defaultWindowInputs() {
   return { start: toLocal(now), end: toLocal(end) };
 }
 
-export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: AdminPortalProps) {
+export function AdminPortal({
+  user,
+  onUserUpdated,
+  companyName,
+  companyTagline,
+  nightMode,
+  onToggleNightMode,
+  onLogout,
+}: AdminPortalProps) {
   const isAdmin = user.role === 'admin';
   const [tab, setTab] = useState<AdminTab>(isAdmin ? 'overview' : 'complaints');
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -360,6 +379,19 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
   const [exportingType, setExportingType] = useState<'fueling' | 'reconciliation' | 'audit' | 'complaints' | null>(null);
   const [stressLoading, setStressLoading] = useState(false);
   const [stressReport, setStressReport] = useState<StressTestReport | null>(null);
+  const [appConfig, setAppConfig] = useState<MobileAppConfig>({
+    googlePlayUrl: '',
+    appStoreUrl: '',
+    apkUrl: '',
+    huaweiUrl: '',
+    latestVersion: '1.0.0',
+    latestBuild: 1,
+    forceUpdate: false,
+    releaseNotes: '',
+    webBannerEnabled: true,
+    policyTerms: '',
+  });
+  const [appSaving, setAppSaving] = useState(false);
 
   // Stations state + Create Station Mode
   const [stations, setStations] = useState<AdminStation[]>([]);
@@ -456,8 +488,32 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
   const [complaintFilter, setComplaintFilter] = useState<'all' | 'open' | 'resolved'>('all');
   const [replyDrafts, setReplyDrafts] = useState<Record<number, string>>({});
 
-  // Settings & Audit
+  // Settings, Self Profile, Company Identity & Audit
   const [settings, setSettings] = useState<SettingRow[]>([]);
+  const [companySettings, setCompanySettings] = useState({
+    company_name: companyName || 'شركة النفط اليمنية',
+    company_tagline: companyTagline || 'رقابة الوقود وإدارة النظام',
+    company_support_phone: '',
+    company_address: '',
+  });
+  const [savingCompany, setSavingCompany] = useState(false);
+  const [selfName, setSelfName] = useState(user.name);
+  const [selfPhone, setSelfPhone] = useState(user.phone);
+  const [selfCurrentPassword, setSelfCurrentPassword] = useState('');
+  const [selfNewPassword, setSelfNewPassword] = useState('');
+  const [selfConfirmPassword, setSelfConfirmPassword] = useState('');
+  const [savingSelfProfile, setSavingSelfProfile] = useState(false);
+
+  // Full User Edit Panel
+  const [editingUserRow, setEditingUserRow] = useState<AdminUserRow | null>(null);
+  const [editUserName, setEditUserName] = useState('');
+  const [editUserPhone, setEditUserPhone] = useState('');
+  const [editUserPassword, setEditUserPassword] = useState('');
+  const [editUserRole, setEditUserRole] = useState('driver');
+  const [editUserStatus, setEditUserStatus] = useState('active');
+  const [editUserStationId, setEditUserStationId] = useState('');
+  const [savingEditUser, setSavingEditUser] = useState(false);
+
   const [auditLogs, setAuditLogs] = useState<AuditLogRow[]>([]);
   const [auditSearch, setAuditSearch] = useState('');
 
@@ -540,7 +596,17 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
         setBookingsResult(bRes.bookings);
       } else if (tab === 'settings' && isAdmin) {
         const sRes = await apiRequest<{ ok: true; settings: SettingRow[] }>('/api/v1/admin/settings');
-        setSettings(sRes.settings);
+        const mapByKey = new Map(sRes.settings.map((r) => [r.key, r.value]));
+        setCompanySettings({
+          company_name: mapByKey.get('company_name') || 'شركة النفط اليمنية',
+          company_tagline: mapByKey.get('company_tagline') || 'رقابة الوقود وإدارة النظام',
+          company_support_phone: mapByKey.get('company_support_phone') || '',
+          company_address: mapByKey.get('company_address') || '',
+        });
+        setSettings(sRes.settings.filter((row) => !row.key.startsWith('app_') && !row.key.startsWith('company_')));
+      } else if (tab === 'mobile_app' && isAdmin) {
+        const appRes = await apiRequest<{ ok: true; config: MobileAppConfig }>('/api/v1/app-config');
+        setAppConfig(appRes.config);
       } else if (tab === 'audit') {
         const aRes = await apiRequest<{ ok: true; logs: AuditLogRow[] }>('/api/v1/admin/audit-logs');
         setAuditLogs(aRes.logs);
@@ -566,6 +632,21 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
   useEffect(() => {
     loadTabData();
   }, [loadTabData]);
+
+  useEffect(() => {
+    setSelfName(user.name);
+    setSelfPhone(user.phone);
+  }, [user.name, user.phone]);
+
+  useEffect(() => {
+    setMsg(null);
+  }, [tab]);
+
+  useEffect(() => {
+    if (!msg || msg.type !== 'ok') return;
+    const timer = window.setTimeout(() => setMsg(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [msg]);
 
   useEffect(() => {
     if (tab !== 'overview' && tab !== 'allocations' && tab !== 'broadcasts') return;
@@ -704,7 +785,7 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
     setMsg(null);
     setSavingUserId(targetUser.id);
     try {
-      const res = await apiRequest<{ ok: true; message?: string }>(`/api/v1/admin/users/${targetUser.id}`, {
+      const res = await apiRequest<{ ok: true; user?: AuthUser; message?: string }>(`/api/v1/admin/users/${targetUser.id}`, {
         method: 'PATCH',
         body: {
           role: draft.role,
@@ -715,12 +796,62 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
               : undefined,
         },
       });
+      if (res.user) {
+        onUserUpdated?.(res.user);
+      }
       setMsg({ type: 'ok', text: res.message || `تم حفظ تحديثات حساب ${targetUser.name}.` });
       await loadTabData();
     } catch (err) {
       setMsg({ type: 'err', text: err instanceof ApiError ? err.message : 'تعذر حفظ تعديلات المستخدم.' });
     } finally {
       setSavingUserId(null);
+    }
+  };
+
+  const openUserEditor = (u: AdminUserRow) => {
+    setEditingUserRow(u);
+    setEditUserName(u.name);
+    setEditUserPhone(u.phone);
+    setEditUserPassword('');
+    setEditUserRole(u.role);
+    setEditUserStatus(u.status);
+    setEditUserStationId(u.station_id ? String(u.station_id) : stations[0] ? String(stations[0].id) : '');
+  };
+
+  const handleSaveFullUserEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingUserRow) return;
+    setMsg(null);
+    setSavingEditUser(true);
+    try {
+      const res = await apiRequest<{ ok: true; user?: AuthUser; message?: string }>(
+        `/api/v1/admin/users/${editingUserRow.id}`,
+        {
+          method: 'PATCH',
+          body: {
+            name: editUserName,
+            phone: editUserPhone,
+            password: editUserPassword.trim() ? editUserPassword : undefined,
+            role: editUserRole,
+            status: editUserStatus,
+            stationId:
+              editUserRole === 'station_manager' || editUserRole === 'station_staff'
+                ? Number(editUserStationId || stations[0]?.id || 0)
+                : undefined,
+          },
+        }
+      );
+      if (res.user) {
+        onUserUpdated?.(res.user);
+      }
+      setEditingUserRow(null);
+      setEditUserPassword('');
+      setMsg({ type: 'ok', text: res.message || 'تم تحديث بيانات الحساب بنجاح.' });
+      await loadTabData();
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof ApiError ? err.message : 'تعذر تحديث بيانات المستخدم.' });
+    } finally {
+      setSavingEditUser(false);
     }
   };
 
@@ -876,12 +1007,103 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    await apiRequest('/api/v1/admin/settings', {
-      method: 'PUT',
-      body: { settings: settings.map((s) => ({ key: s.key, value: s.value })) },
-    });
-    setMsg({ type: 'ok', text: 'تم حفظ الإعدادات العامة بنجاح وتطبيقها على الحجوزات القادمة.' });
-    await loadTabData();
+    setMsg(null);
+    try {
+      await apiRequest('/api/v1/admin/settings', {
+        method: 'PUT',
+        body: { settings: settings.map((s) => ({ key: s.key, value: s.value })) },
+      });
+      setMsg({ type: 'ok', text: 'تم حفظ قواعد العمل والتشغيل بنجاح وتطبيقها على الحجوزات القادمة.' });
+      await loadTabData();
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof ApiError ? err.message : 'تعذر حفظ قواعد العمل.' });
+    }
+  };
+
+  const handleSaveCompanySettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMsg(null);
+    setSavingCompany(true);
+    try {
+      await apiRequest('/api/v1/admin/settings', {
+        method: 'PUT',
+        body: {
+          settings: [
+            { key: 'company_name', value: companySettings.company_name },
+            { key: 'company_tagline', value: companySettings.company_tagline },
+            { key: 'company_support_phone', value: companySettings.company_support_phone },
+            { key: 'company_address', value: companySettings.company_address },
+          ],
+        },
+      });
+      setMsg({ type: 'ok', text: 'تم حفظ بيانات شركة النفط اليمنية بنجاح.' });
+      await loadTabData();
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof ApiError ? err.message : 'تعذر حفظ بيانات الشركة.' });
+    } finally {
+      setSavingCompany(false);
+    }
+  };
+
+  const handleSaveSelfProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMsg(null);
+    if (selfNewPassword.trim() && selfNewPassword !== selfConfirmPassword) {
+      setMsg({ type: 'err', text: 'كلمتا المرور الجديدتان غير متطابقتين.' });
+      return;
+    }
+    setSavingSelfProfile(true);
+    try {
+      const res = await apiRequest<{ ok: true; user: AuthUser; message: string }>('/api/v1/auth/profile', {
+        method: 'PUT',
+        body: {
+          name: selfName,
+          phone: selfPhone,
+          currentPassword: selfNewPassword.trim() ? selfCurrentPassword : undefined,
+          newPassword: selfNewPassword.trim() ? selfNewPassword : undefined,
+        },
+      });
+      onUserUpdated?.(res.user);
+      setSelfCurrentPassword('');
+      setSelfNewPassword('');
+      setSelfConfirmPassword('');
+      setMsg({ type: 'ok', text: res.message });
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof ApiError ? err.message : 'تعذر تحديث بيانات الحساب.' });
+    } finally {
+      setSavingSelfProfile(false);
+    }
+  };
+
+  const handleSaveAppConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMsg(null);
+    setAppSaving(true);
+    try {
+      const res = await apiRequest<{ ok: true; config: MobileAppConfig; message: string }>(
+        '/api/v1/admin/app-config',
+        {
+          method: 'PUT',
+          body: appConfig,
+        }
+      );
+      setAppConfig(res.config);
+      setMsg({ type: 'ok', text: res.message });
+    } catch (err) {
+      setMsg({ type: 'err', text: err instanceof ApiError ? err.message : 'تعذر حفظ إعدادات التطبيق.' });
+    } finally {
+      setAppSaving(false);
+    }
+  };
+
+  const handleCopyDownloadShareLink = async () => {
+    const shareUrl = `${window.location.origin}/download`;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setMsg({ type: 'ok', text: `تم نسخ رابط تنزيل التطبيق للمشاركة: ${shareUrl}` });
+    } catch {
+      setMsg({ type: 'ok', text: `انسخ رابط صفحة التنزيل للمشاركة: ${shareUrl}` });
+    }
   };
 
   const handleExportCsv = async (type: 'fueling' | 'reconciliation' | 'audit' | 'complaints') => {
@@ -979,7 +1201,8 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
     if (isAdmin) {
       items.push(
         { id: 'stress_test', label: 'اختبار الضغط والتزامن', icon: <Flame className="h-4 w-4" />, group: 'الرقابة والتقارير' },
-        { id: 'settings', label: 'قواعد العمل', icon: <Settings className="h-4 w-4" />, group: 'الرقابة والتقارير' }
+        { id: 'mobile_app', label: 'تطبيق الجوال والتحديثات', icon: <Smartphone className="h-4 w-4" />, group: 'الرقابة والتقارير' },
+        { id: 'settings', label: 'إعدادات شركة النفط', icon: <Settings className="h-4 w-4" />, group: 'الرقابة والتقارير' }
       );
     }
     return items;
@@ -1170,9 +1393,13 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
         title: 'اختبار الضغط والتزامن',
         desc: 'اختبار عملي لثبات القفل الذري عند 100 طلب متزامن ومنع التكرار وازدواج التذاكر.',
       },
+      mobile_app: {
+        title: 'تطبيق الجوال والتحديثات',
+        desc: 'إدارة روابط تنزيل التطبيق ومشاركة رابط التحميل وتنبيه التحديث التلقائي داخل فلاتر.',
+      },
       settings: {
-        title: 'قواعد العمل',
-        desc: 'ضبط سقوف التعبئة ومهل الوصول وساعات المنع ونسبة احتياطي الطوارئ على مستوى الشبكة.',
+        title: 'إعدادات شركة النفط والحساب',
+        desc: 'تعديل حساب الإدارة وتغيير كلمة السر، تحديث بيانات شركة النفط اليمنية، وضبط قواعد التشغيل العامة.',
       },
     };
     const meta = fallbackTitles[tab] ?? fallbackTitles.overview;
@@ -1206,10 +1433,12 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
     <WorkspaceShell
       user={user}
       roleLabel={isAdmin ? 'إدارة النظام' : 'الدعم والرقابة'}
-      portalSubtitle="رقابة الوقود وإدارة النظام"
+      brandName={companySettings.company_name || companyName || 'شركة النفط اليمنية'}
+      portalSubtitle={companySettings.company_tagline || companyTagline || 'رقابة الوقود وإدارة النظام'}
       navItems={navItems}
       activeNavId={tab}
       onSelectNav={(id) => {
+        setMsg(null);
         setTab(id as AdminTab);
         if (id !== 'stations') setStationCreateMode(false);
       }}
@@ -2192,6 +2421,129 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
               </div>
             )}
 
+            {/* Inline Full User Edit Panel */}
+            {editingUserRow && (
+              <form
+                onSubmit={handleSaveFullUserEdit}
+                className="rounded-2xl border-2 border-[#0D6E6E]/40 dark:border-[#E5A93C]/50 bg-white dark:bg-[#102630] p-5 space-y-4 shadow-sm"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-base font-bold text-[#0F242D] dark:text-white flex items-center gap-2">
+                      <Pencil className="h-4 w-4 text-[#0D6E6E] dark:text-[#E5A93C]" />
+                      <span>تعديل بيانات الحساب وكلمة السر: {editingUserRow.name}</span>
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      يمكنك تعديل الاسم أو رقم الهاتف أو تعيين كلمة مرور جديدة أو تغيير الصلاحية.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setEditingUserRow(null)}
+                    className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">الاسم الكامل</label>
+                    <input
+                      type="text"
+                      required
+                      value={editUserName}
+                      onChange={(e) => setEditUserName(e.target.value)}
+                      className="w-full min-h-[40px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">رقم الهاتف</label>
+                    <input
+                      type="tel"
+                      required
+                      dir="ltr"
+                      value={editUserPhone}
+                      onChange={(e) => setEditUserPhone(e.target.value)}
+                      className="w-full min-h-[40px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm font-mono-code text-right"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      كلمة سر جديدة (اتركه فارغاً للإبقاء)
+                    </label>
+                    <input
+                      type="password"
+                      minLength={6}
+                      value={editUserPassword}
+                      onChange={(e) => setEditUserPassword(e.target.value)}
+                      placeholder="••••••"
+                      className="w-full min-h-[40px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">الدور</label>
+                    <select
+                      value={editUserRole}
+                      onChange={(e) => setEditUserRole(e.target.value)}
+                      className="w-full min-h-[40px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm"
+                    >
+                      <option value="admin">إدارة النظام</option>
+                      <option value="station_manager">مدير محطة</option>
+                      <option value="station_staff">موظف محطة</option>
+                      <option value="support">دعم ومراجع شكاوى</option>
+                      <option value="driver">سائق</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">الحالة</label>
+                    <select
+                      value={editUserStatus}
+                      onChange={(e) => setEditUserStatus(e.target.value)}
+                      className="w-full min-h-[40px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm"
+                    >
+                      <option value="active">نشط</option>
+                      <option value="restricted">مقيّد</option>
+                      <option value="suspended">موقوف</option>
+                    </select>
+                  </div>
+                  {(editUserRole === 'station_manager' || editUserRole === 'station_staff') && stations.length > 0 && (
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">المحطة المرتبطة</label>
+                      <select
+                        value={editUserStationId}
+                        onChange={(e) => setEditUserStationId(e.target.value)}
+                        className="w-full min-h-[40px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm"
+                      >
+                        {stations.map((st) => (
+                          <option key={st.id} value={st.id}>
+                            {st.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="submit"
+                    disabled={savingEditUser}
+                    className="min-h-[40px] rounded-xl bg-[#0D6E6E] hover:bg-[#095959] px-5 text-xs font-bold text-white disabled:opacity-50 cursor-pointer"
+                  >
+                    {savingEditUser ? 'جاري الحفظ...' : 'حفظ التعديلات'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingUserRow(null)}
+                    className="min-h-[40px] rounded-xl border border-slate-300 dark:border-slate-700 px-4 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
+                  >
+                    إلغاء
+                  </button>
+                </div>
+              </form>
+            )}
+
             {/* Users Table with Inline Role & Status Save */}
             <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] overflow-hidden">
               <div className="overflow-x-auto">
@@ -2202,7 +2554,7 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
                       <th className="py-3.5 px-4 text-right">الدور</th>
                       <th className="py-3.5 px-4 text-right">الحالة</th>
                       <th className="py-3.5 px-4 text-right">آخر دخول</th>
-                      <th className="py-3.5 px-4 text-right">تغيير الدور أو الحالة</th>
+                      <th className="py-3.5 px-4 text-right">تغيير الدور أو البيانات</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -2300,6 +2652,14 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
                                 className="min-h-[36px] rounded-lg bg-[#0D6E6E] hover:bg-[#095959] px-3.5 text-xs font-bold text-white disabled:opacity-50 cursor-pointer"
                               >
                                 {savingUserId === u.id ? '...' : 'حفظ'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openUserEditor(u)}
+                                className="min-h-[36px] inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 px-2.5 text-xs font-semibold text-[#0F242D] dark:text-slate-200 cursor-pointer"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                                <span>تعديل البيانات</span>
                               </button>
                             </div>
                           </td>
@@ -3562,33 +3922,441 @@ export function AdminPortal({ user, nightMode, onToggleNightMode, onLogout }: Ad
           </div>
         )}
 
-        {/* TAB: SETTINGS */}
+        {/* TAB: SETTINGS (YPC IDENTITY, ADMIN ACCOUNT & WORK RULES) */}
         {tab === 'settings' && isAdmin && (
-          <form onSubmit={handleSaveSettings} className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-6 space-y-5">
-            <h2 className="font-display text-base font-bold text-[#0F242D] dark:text-white">الإعدادات العامة لقواعد العمل</h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {settings.map((s) => (
-                <div key={s.key}>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">{s.label}</label>
+          <div className="space-y-6">
+            {/* Card 1: Admin Self Profile & Password Change */}
+            <form
+              onSubmit={handleSaveSelfProfile}
+              className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-6 space-y-5"
+            >
+              <div>
+                <h2 className="font-display text-base font-bold text-[#0F242D] dark:text-white flex items-center gap-2">
+                  <KeyRound className="h-4 w-4 text-[#D9922B]" />
+                  <span>حساب الإدارة وتغيير كلمة السر</span>
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  عدّل اسم حسابك الإداري أو رقم الهاتف أو حدّث كلمة المرور بأمان.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">الاسم الكامل</label>
                   <input
                     type="text"
-                    value={s.value}
-                    onChange={(e) =>
-                      setSettings((prev) =>
-                        prev.map((row) => (row.key === s.key ? { ...row, value: e.target.value } : row))
-                      )
-                    }
+                    required
+                    value={selfName}
+                    onChange={(e) => setSelfName(e.target.value)}
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">رقم الهاتف</label>
+                  <input
+                    type="tel"
+                    required
+                    dir="ltr"
+                    value={selfPhone}
+                    onChange={(e) => setSelfPhone(e.target.value)}
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm font-mono-code text-right"
+                  />
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/40 p-4 space-y-3">
+                <div className="text-xs font-bold text-[#0F242D] dark:text-white">تغيير كلمة المرور (اختياري)</div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">كلمة المرور الحالية</label>
+                    <input
+                      type="password"
+                      value={selfCurrentPassword}
+                      onChange={(e) => setSelfCurrentPassword(e.target.value)}
+                      placeholder="مطلوبة عند تغيير كلمة السر"
+                      className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">كلمة المرور الجديدة</label>
+                    <input
+                      type="password"
+                      minLength={6}
+                      value={selfNewPassword}
+                      onChange={(e) => setSelfNewPassword(e.target.value)}
+                      placeholder="6 أحرف على الأقل"
+                      className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">تأكيد كلمة المرور الجديدة</label>
+                    <input
+                      type="password"
+                      minLength={6}
+                      value={selfConfirmPassword}
+                      onChange={(e) => setSelfConfirmPassword(e.target.value)}
+                      placeholder="أعد كتابة كلمة السر"
+                      className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingSelfProfile}
+                className="min-h-[44px] rounded-xl bg-[#0D6E6E] hover:bg-[#095959] disabled:opacity-60 px-6 py-2 text-sm font-bold text-white cursor-pointer"
+              >
+                {savingSelfProfile ? 'جارٍ الحفظ...' : 'حفظ بيانات الحساب وكلمة السر'}
+              </button>
+            </form>
+
+            {/* Card 2: YPC Company Identity Settings */}
+            <form
+              onSubmit={handleSaveCompanySettings}
+              className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-6 space-y-5"
+            >
+              <div className="flex items-center gap-3">
+                <img
+                  src="/ypc-logo.png"
+                  alt="شركة النفط اليمنية"
+                  className="h-11 w-11 rounded-xl border border-slate-200 bg-white object-contain p-1 shrink-0"
+                />
+                <div>
+                  <h2 className="font-display text-base font-bold text-[#0F242D] dark:text-white">
+                    بيانات شركة النفط اليمنية
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    تظهر هذه البيانات الرسمية في لوحة الإدارة والتطبيق والصفحات العامة.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">اسم الشركة الرسمي</label>
+                  <input
+                    type="text"
+                    required
+                    value={companySettings.company_name}
+                    onChange={(e) => setCompanySettings((prev) => ({ ...prev, company_name: e.target.value }))}
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">الوصف المختصر للشركة</label>
+                  <input
+                    type="text"
+                    value={companySettings.company_tagline}
+                    onChange={(e) => setCompanySettings((prev) => ({ ...prev, company_tagline: e.target.value }))}
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">رقم التواصل والدعم الرسمي</label>
+                  <input
+                    type="tel"
+                    dir="ltr"
+                    value={companySettings.company_support_phone}
+                    onChange={(e) => setCompanySettings((prev) => ({ ...prev, company_support_phone: e.target.value }))}
+                    placeholder="77xxxxxxx"
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm font-mono-code text-right"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">عنوان المقر الرئيسي</label>
+                  <input
+                    type="text"
+                    value={companySettings.company_address}
+                    onChange={(e) => setCompanySettings((prev) => ({ ...prev, company_address: e.target.value }))}
+                    placeholder="مثال: صنعاء — شارع الستين"
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingCompany}
+                className="min-h-[44px] rounded-xl bg-[#D9922B] hover:bg-[#c58222] disabled:opacity-60 px-6 py-2 text-sm font-bold text-[#0F242D] cursor-pointer"
+              >
+                {savingCompany ? 'جارٍ الحفظ...' : 'حفظ بيانات شركة النفط'}
+              </button>
+            </form>
+
+            {/* Card 3: Operational Work Rules */}
+            <form onSubmit={handleSaveSettings} className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-6 space-y-5">
+              <h2 className="font-display text-base font-bold text-[#0F242D] dark:text-white">قواعد العمل والتشغيل العامة</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {settings.map((s) => (
+                  <div key={s.key}>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">{s.label}</label>
+                    <input
+                      type="text"
+                      value={s.value}
+                      onChange={(e) =>
+                        setSettings((prev) =>
+                          prev.map((row) => (row.key === s.key ? { ...row, value: e.target.value } : row))
+                        )
+                      }
+                      className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm font-mono-code"
+                    />
+                  </div>
+                ))}
+              </div>
+              <button
+                type="submit"
+                className="min-h-[44px] rounded-xl bg-[#0D6E6E] hover:bg-[#095959] px-6 py-2 text-sm font-bold text-white cursor-pointer"
+              >
+                حفظ قواعد العمل
+              </button>
+            </form>
+          </div>
+        )}
+
+        {/* TAB: MOBILE APP & UPDATES */}
+        {tab === 'mobile_app' && isAdmin && (
+          <form onSubmit={handleSaveAppConfig} className="space-y-6">
+            {/* Shareable Download Link & Web Visitor Prompt */}
+            <div className="rounded-2xl border border-[#D9922B]/40 bg-gradient-to-bl from-[#13313D] to-[#0B1E26] text-white p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h2 className="font-display text-base font-bold flex items-center gap-2">
+                    <Globe className="h-4 w-4 text-[#E5A93C]" />
+                    <span>مشاركة رابط تنزيل التطبيق وإشعار زوار الويب</span>
+                  </h2>
+                  <p className="text-xs text-slate-300 mt-1">
+                    شارك صفحة التنزيل الرسمية مع السائقين وموظفي المحطات ليحمّلوا التطبيق مباشرة بضغطة زر.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleCopyDownloadShareLink}
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl bg-[#D9922B] hover:bg-[#c58222] px-4 py-2 text-xs font-bold text-[#0F242D] cursor-pointer"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    <span>نسخ رابط المشاركة</span>
+                  </button>
+                  <a
+                    href="/download"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-white/25 bg-white/10 hover:bg-white/15 px-3.5 py-2 text-xs font-semibold text-white"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>فتح صفحة التنزيل</span>
+                  </a>
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-black/25 border border-white/10 px-4 py-2.5 flex items-center justify-between gap-3">
+                <span className="text-xs text-slate-300">رابط صفحة التنزيل العامة:</span>
+                <span dir="ltr" className="font-mono-code text-xs font-semibold text-[#E5A93C] truncate">
+                  {typeof window !== 'undefined' ? `${window.location.origin}/download` : '/download'}
+                </span>
+              </div>
+
+              <label className="flex items-start gap-3 rounded-xl border border-white/15 bg-white/5 p-3.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={appConfig.webBannerEnabled}
+                  onChange={(e) => setAppConfig((prev) => ({ ...prev, webBannerEnabled: e.target.checked }))}
+                  className="mt-0.5 h-4 w-4 accent-[#D9922B]"
+                />
+                <div>
+                  <div className="text-sm font-bold text-white">إظهار رسالة تنزيل التطبيق تلقائياً لزوار موقع الويب</div>
+                  <div className="text-xs text-slate-300 mt-0.5">
+                    عند فتح أي عميل لموقع الويب يظهر له شريط أنيق يدعوه لتنزيل التطبيق مباشرة (بشرط إضافة رابط APK أو متجر أدناه).
+                  </div>
+                </div>
+              </label>
+            </div>
+
+            {/* Official Store & Direct APK Links */}
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-6 space-y-5">
+              <div>
+                <h2 className="font-display text-base font-bold text-[#0F242D] dark:text-white flex items-center gap-2">
+                  <Globe className="h-4 w-4 text-[#D9922B]" />
+                  <span>روابط المتاجر الرسمية والتحميل المباشر</span>
+                </h2>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">
+                    رابط Google Play (أندرويد)
+                  </label>
+                  <input
+                    dir="ltr"
+                    type="url"
+                    value={appConfig.googlePlayUrl}
+                    onChange={(e) => setAppConfig((prev) => ({ ...prev, googlePlayUrl: e.target.value }))}
+                    placeholder="https://play.google.com/store/apps/details?id=com.example.station"
                     className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm font-mono-code"
                   />
                 </div>
-              ))}
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">
+                    رابط App Store (آيفون iOS)
+                  </label>
+                  <input
+                    dir="ltr"
+                    type="url"
+                    value={appConfig.appStoreUrl}
+                    onChange={(e) => setAppConfig((prev) => ({ ...prev, appStoreUrl: e.target.value }))}
+                    placeholder="https://apps.apple.com/app/id..."
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm font-mono-code"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      رابط ملف APK المباشر (اختياري)
+                    </label>
+                    {appConfig.apkUrl && (
+                      <a
+                        href={appConfig.apkUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-xs font-bold text-emerald-600 dark:text-emerald-400 hover:underline"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        <span>تنزيل</span>
+                      </a>
+                    )}
+                  </div>
+                  <input
+                    dir="ltr"
+                    type="url"
+                    value={appConfig.apkUrl}
+                    onChange={(e) => setAppConfig((prev) => ({ ...prev, apkUrl: e.target.value }))}
+                    placeholder="https://github.com/username/repo/releases/latest/download/app-release.apk"
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm font-mono-code"
+                  />
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                    يُستخدم هذا الرابط في شريط تثبيت التطبيق لزوار الجوال وفي زر التحديث التلقائي داخل تطبيق فلاتر.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">
+                    رابط Huawei AppGallery (اختياري)
+                  </label>
+                  <input
+                    dir="ltr"
+                    type="url"
+                    value={appConfig.huaweiUrl}
+                    onChange={(e) => setAppConfig((prev) => ({ ...prev, huaweiUrl: e.target.value }))}
+                    placeholder="https://appgallery.huawei.com/app/..."
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm font-mono-code"
+                  />
+                </div>
+              </div>
             </div>
-            <button
-              type="submit"
-              className="min-h-[44px] rounded-xl bg-[#0D6E6E] hover:bg-[#095959] px-6 py-2 text-sm font-bold text-white cursor-pointer"
-            >
-              حفظ الإعدادات
-            </button>
+
+            {/* Flutter In-App Auto Update System */}
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#102630] p-6 space-y-5">
+              <div>
+                <h2 className="font-display text-base font-bold text-[#0F242D] dark:text-white flex items-center gap-2">
+                  <RefreshCw className="h-4 w-4 text-[#D9922B]" />
+                  <span>نظام تنبيه التحديث داخل تطبيق فلاتر (Android)</span>
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  عند رفع نسخة APK أحدث، ارفع رقم الإصدار أو رقم البناء هنا ليظهر للعملاء إشعار التحديث تلقائياً عند فتح التطبيق.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">
+                    أحدث رقم إصدار للتطبيق (Version)
+                  </label>
+                  <input
+                    dir="ltr"
+                    type="text"
+                    value={appConfig.latestVersion}
+                    onChange={(e) => setAppConfig((prev) => ({ ...prev, latestVersion: e.target.value }))}
+                    placeholder="1.0.1"
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm font-mono-code"
+                  />
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                    مثال: 1.0.1 — مطابق للجزء الأول في pubspec.yaml (الحالي 1.0.0)
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">
+                    رقم البناء الأحدث (Build Number)
+                  </label>
+                  <input
+                    dir="ltr"
+                    type="number"
+                    min={1}
+                    value={appConfig.latestBuild}
+                    onChange={(e) =>
+                      setAppConfig((prev) => ({ ...prev, latestBuild: Math.max(1, Number(e.target.value) || 1) }))
+                    }
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white px-3 text-sm font-mono-code tabular-nums"
+                  />
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                    مثال: 2 عند التحديث من 1.0.0+1 إلى 1.0.1+2
+                  </p>
+                </div>
+              </div>
+
+              <label className="flex items-start gap-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/50 p-4 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={appConfig.forceUpdate}
+                  onChange={(e) => setAppConfig((prev) => ({ ...prev, forceUpdate: e.target.checked }))}
+                  className="mt-0.5 h-4 w-4 accent-[#0D6E6E]"
+                />
+                <div>
+                  <div className="text-sm font-bold text-[#0F242D] dark:text-white">تحديث إجباري (Force Update)</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    عند التفعيل لا يمكن للعميل إغلاق نافذة التحديث قبل تحميل النسخة الجديدة. اتركه مغلقاً للتحديث الاختياري.
+                  </div>
+                </div>
+              </label>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">
+                  ملاحظات ومزايا التحديث (تظهر للعميل في نافذة التحديث)
+                </label>
+                <textarea
+                  rows={3}
+                  value={appConfig.releaseNotes}
+                  onChange={(e) => setAppConfig((prev) => ({ ...prev, releaseNotes: e.target.value }))}
+                  placeholder="مثال: تحسين سرعة إشعارات نداء الدفعات وإصلاحات عامة..."
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white p-3 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">
+                  السياسة والشروط العامة (تظهر في إعدادات تطبيق الجوال)
+                </label>
+                <textarea
+                  rows={5}
+                  value={appConfig.policyTerms}
+                  onChange={(e) => setAppConfig((prev) => ({ ...prev, policyTerms: e.target.value }))}
+                  placeholder="اكتب هنا سياسة الخصوصية وشروط الحجز والتعبئة المعتمدة من الشركة لتظهر للعملاء في إعدادات التطبيق..."
+                  className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0F242D] dark:text-white p-3 text-sm"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={appSaving}
+                className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-[#0D6E6E] hover:bg-[#095959] disabled:opacity-60 px-6 py-2 text-sm font-bold text-white cursor-pointer"
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                <span>{appSaving ? 'جارٍ الحفظ...' : 'حفظ روابط التطبيق وإعدادات التحديث'}</span>
+              </button>
+            </div>
           </form>
         )}
 

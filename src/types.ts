@@ -205,3 +205,20 @@ export interface QueuedStaffAction {
   createdAt: string;
   label: string;
 }
+
+export interface MobileAppConfig {
+  googlePlayUrl: string;
+  appStoreUrl: string;
+  apkUrl: string;
+  huaweiUrl: string;
+  latestVersion: string;
+  latestBuild: number;
+  forceUpdate: boolean;
+  releaseNotes: string;
+  webBannerEnabled: boolean;
+  policyTerms: string;
+  companyName?: string;
+  companyTagline?: string;
+  companySupportPhone?: string;
+  companyAddress?: string;
+}

@@ -112,23 +112,26 @@ class _AuthScreenState extends State<AuthScreen> {
         title: Row(
           children: [
             Container(
-              width: 30,
-              height: 30,
+              width: 34,
+              height: 34,
+              padding: const EdgeInsets.all(2),
               decoration: BoxDecoration(
-                color: DawrakColors.amberAccent,
-                borderRadius: BorderRadius.circular(9),
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: border),
               ),
-              alignment: Alignment.center,
-              child: Text(
-                'د',
-                style: DawrakTheme.displayTitle(
-                  fontSize: 17,
-                  color: DawrakColors.primaryTealDark,
-                ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(7),
+                child: Image.asset('assets/ypc_logo.png', fit: BoxFit.contain),
               ),
             ),
             const SizedBox(width: 10),
-            const Text('دورك'),
+            const Flexible(
+              child: Text(
+                'شركة النفط اليمنية',
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
           ],
         ),
         actions: [

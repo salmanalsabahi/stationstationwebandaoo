@@ -147,6 +147,16 @@ export function DriverPortal({ user, nightMode, onToggleNightMode, onLogout }: D
     loadAll();
   }, [loadAll]);
 
+  useEffect(() => {
+    setActionMsg(null);
+  }, [tab]);
+
+  useEffect(() => {
+    if (!actionMsg || actionMsg.type !== 'ok') return;
+    const timer = window.setTimeout(() => setActionMsg(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [actionMsg]);
+
   const handleBook = async (stationId: number) => {
     setActionMsg(null);
     const vehicleId = Number(selectedVehicleId || vehicles[0]?.id);
@@ -368,13 +378,20 @@ export function DriverPortal({ user, nightMode, onToggleNightMode, onLogout }: D
       {actionMsg && (
         <div
           role="status"
-          className={`mb-5 rounded-2xl border p-4 text-sm font-medium ${
+          className={`mb-5 rounded-2xl border p-4 text-sm font-medium flex items-center justify-between gap-3 ${
             actionMsg.type === 'ok'
               ? 'border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200'
               : 'border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/50 text-red-900 dark:text-red-200'
           }`}
         >
-          {actionMsg.text}
+          <span>{actionMsg.text}</span>
+          <button
+            type="button"
+            onClick={() => setActionMsg(null)}
+            className="text-xs font-semibold opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+          >
+            إغلاق
+          </button>
         </div>
       )}
 

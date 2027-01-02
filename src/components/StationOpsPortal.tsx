@@ -141,6 +141,12 @@ export function StationOpsPortal({ user, overrideStationId, nightMode, onToggleN
     loadOverview();
   }, [loadOverview]);
 
+  useEffect(() => {
+    if (!msg || msg.type !== 'ok') return;
+    const timer = window.setTimeout(() => setMsg(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [msg]);
+
   const enqueueOfflineAction = (action: Omit<QueuedStaffAction, 'id' | 'createdAt'>) => {
     const next: QueuedStaffAction[] = [
       ...offlineQueue,
@@ -508,13 +514,20 @@ export function StationOpsPortal({ user, overrideStationId, nightMode, onToggleN
       {msg && (
         <div
           role="status"
-          className={`rounded-2xl border p-4 text-sm font-medium ${
+          className={`rounded-2xl border p-4 text-sm font-medium flex items-center justify-between gap-3 ${
             msg.type === 'ok'
               ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-100'
               : 'border-red-300 dark:border-red-700 bg-red-50 dark:bg-red-950/60 text-red-900 dark:text-red-100'
           }`}
         >
-          {msg.text}
+          <span>{msg.text}</span>
+          <button
+            type="button"
+            onClick={() => setMsg(null)}
+            className="text-xs font-semibold opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+          >
+            إغلاق
+          </button>
         </div>
       )}
 

@@ -752,6 +752,20 @@ async function seedDefaultSettings(): Promise<void> {
     ['waitlist_enabled', '1', 'تفعيل قائمة الانتظار عند امتلاء الدفعات (1/0)'],
     ['waitlist_max', '40', 'الحد الأقصى لقائمة الانتظار لكل حصة'],
     ['no_show_limit', '3', 'عدد مرات الغياب قبل التقييد المؤقت'],
+    ['app_google_play_url', '', 'رابط تطبيق الأندرويد على Google Play'],
+    ['app_app_store_url', '', 'رابط تطبيق الآيفون على App Store'],
+    ['app_apk_url', '', 'رابط ملف التحميل المباشر APK'],
+    ['app_huawei_url', '', 'رابط متجر Huawei AppGallery'],
+    ['app_latest_version', '1.0.0', 'أحدث رقم إصدار لتطبيق الجوال'],
+    ['app_latest_build', '1', 'أحدث رقم بناء (Build Number) لتطبيق الجوال'],
+    ['app_force_update', '0', 'تحديث إجباري داخل تطبيق فلاتر (1/0)'],
+    ['app_release_notes', '', 'ملاحظات ومزايا التحديث الجديد'],
+    ['app_web_banner_enabled', '1', 'إظهار شريط تنزيل التطبيق لزوار موقع الويب (1/0)'],
+    ['app_policy_terms', '', 'السياسة والشروط العامة لاستخدام تطبيق شركة النفط اليمنية'],
+    ['company_name', 'شركة النفط اليمنية', 'اسم الشركة الرسمي الظاهر في التطبيق واللوحة'],
+    ['company_tagline', 'رقابة الوقود وإدارة النظام', 'الوصف المختصر للشركة'],
+    ['company_support_phone', '', 'رقم التواصل والدعم الرسمي للشركة'],
+    ['company_address', '', 'عنوان المقر الرئيسي للشركة'],
   ];
 
   const nowIso = new Date().toISOString();
@@ -789,6 +803,27 @@ export async function getSettingNumber(key: string, fallback: number): Promise<n
   if (!row) return fallback;
   const parsed = Number(row.value);
   return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+export async function getSettingString(key: string, fallback = ''): Promise<string> {
+  const row = await dbGet<{ value: string }>('SELECT value FROM settings WHERE `key` = ?', key);
+  return row ? String(row.value ?? fallback) : fallback;
+}
+
+export async function upsertSetting(key: string, value: string, label: string): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const existing = await dbGet<{ value: string }>('SELECT value FROM settings WHERE `key` = ?', key);
+  if (existing) {
+    await dbRun('UPDATE settings SET value = ?, updated_at = ? WHERE `key` = ?', value, nowIso, key);
+  } else {
+    await dbRun(
+      'INSERT INTO settings (`key`, value, label, updated_at) VALUES (?, ?, ?, ?)',
+      key,
+      value,
+      label,
+      nowIso
+    );
+  }
 }
 
 export async function writeAuditLog(params: {

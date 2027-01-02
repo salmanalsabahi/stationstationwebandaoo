@@ -398,4 +398,9 @@ class ApiClient {
     });
     return (res['message'] ?? 'تم تسجيل الاستثناء اليدوي.').toString();
   }
+
+  Future<MobileAppConfig> fetchAppConfig() async {
+    final res = await _request('GET', '/api/v1/app-config');
+    return MobileAppConfig.fromJson((res['config'] as Map<String, dynamic>?) ?? {});
+  }
 }

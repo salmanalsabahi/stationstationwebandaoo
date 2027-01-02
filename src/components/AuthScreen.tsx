@@ -63,17 +63,22 @@ export function AuthScreen({ needsAdminBootstrap, hasEnvPasscode, onAuthenticate
         <div className="lg:col-span-6 rounded-3xl bg-[#13313D] text-white p-8 flex flex-col justify-between">
           <div>
             <div className="inline-flex items-center gap-3 mb-8">
-              <div className="h-11 w-11 rounded-xl bg-[#D9922B] text-[#0F242D] flex items-center justify-center font-display text-xl font-bold">
-                دورك
+              <img
+                src="/ypc-logo.png"
+                alt="شركة النفط اليمنية"
+                className="h-12 w-12 shrink-0 rounded-xl bg-white object-contain p-0.5 shadow-sm"
+              />
+              <div>
+                <div className="font-display text-xl font-bold tracking-tight text-white">شركة النفط اليمنية</div>
+                <div className="text-xs text-[#E5A93C] font-medium">نظام تنظيم طوابير الوقود</div>
               </div>
-              <span className="font-display text-xl font-bold tracking-tight">نظام تنظيم طوابير الوقود</span>
             </div>
 
             <h1 className="font-display text-3xl lg:text-4xl font-bold leading-snug text-balance mb-4">
               انتظر بأمان بعيداً عن المحطة، ولا تتحرك إلا عند نداء دفعتك.
             </h1>
             <p className="text-slate-300 text-base leading-relaxed mb-8">
-              ينقل «دورك» الطابور من الشارع إلى هاتفك عبر دفعات زمنية صغيرة، مع ربط كل حجز برقم اللوحة وتحقق فوري عند المحطة لمنع الازدحام والواسطة.
+              ينقل نظام شركة النفط اليمنية الطابور من الشارع إلى هاتفك عبر دفعات زمنية صغيرة، مع ربط كل حجز برقم اللوحة وتحقق فوري عند المحطة لمنع الازدحام والواسطة.
             </p>
 
             <div className="space-y-4 border-t border-white/10 pt-6 text-sm text-slate-200">

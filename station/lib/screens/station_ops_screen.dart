@@ -793,13 +793,34 @@ class _StationOpsScreenState extends State<StationOpsScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        title: Row(
           children: [
-            Text(stationTitle, overflow: TextOverflow.ellipsis),
-            Text(
-              '${widget.user.roleLabel} · ${widget.user.name}',
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(fontSize: 11.5),
+            Container(
+              width: 34,
+              height: 34,
+              padding: const EdgeInsets.all(2),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(color: DawrakColors.border(context)),
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(7),
+                child: Image.asset('assets/ypc_logo.png', fit: BoxFit.contain),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(stationTitle, overflow: TextOverflow.ellipsis),
+                  Text(
+                    '${widget.user.roleLabel} · ${widget.user.name}',
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(fontSize: 11.5),
+                  ),
+                ],
+              ),
             ),
           ],
         ),
@@ -887,35 +908,43 @@ class _StationOpsScreenState extends State<StationOpsScreen> {
           ),
         ],
       ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tabIndex,
-        onDestinationSelected: (i) => setState(() => _tabIndex = i),
-        destinations: [
-          const NavigationDestination(
-            icon: Icon(Icons.shield_outlined),
-            selectedIcon: Icon(Icons.shield),
-            label: '1. الحصة',
+      bottomNavigationBar: Container(
+        decoration: BoxDecoration(
+          color: DawrakColors.chrome(context),
+          border: Border(
+            top: BorderSide(color: DawrakColors.border(context), width: 1),
           ),
-          const NavigationDestination(
-            icon: Icon(Icons.campaign_outlined),
-            selectedIcon: Icon(Icons.campaign),
-            label: '2. النداء',
-          ),
-          const NavigationDestination(
-            icon: Icon(Icons.qr_code_scanner_outlined),
-            selectedIcon: Icon(Icons.qr_code_scanner),
-            label: '3. المسح',
-          ),
-          NavigationDestination(
-            icon: Badge(
-              isLabelVisible: pendingSync > 0,
-              label: Text('$pendingSync'),
-              child: const Icon(Icons.local_gas_station_outlined),
+        ),
+        child: NavigationBar(
+          selectedIndex: _tabIndex,
+          onDestinationSelected: (i) => setState(() => _tabIndex = i),
+          destinations: [
+            const NavigationDestination(
+              icon: Icon(Icons.shield_outlined),
+              selectedIcon: Icon(Icons.shield),
+              label: '1. الحصة',
             ),
-            selectedIcon: const Icon(Icons.local_gas_station),
-            label: '4. التعبئة',
-          ),
-        ],
+            const NavigationDestination(
+              icon: Icon(Icons.campaign_outlined),
+              selectedIcon: Icon(Icons.campaign),
+              label: '2. النداء',
+            ),
+            const NavigationDestination(
+              icon: Icon(Icons.qr_code_scanner_outlined),
+              selectedIcon: Icon(Icons.qr_code_scanner),
+              label: '3. المسح',
+            ),
+            NavigationDestination(
+              icon: Badge(
+                isLabelVisible: pendingSync > 0,
+                label: Text('$pendingSync'),
+                child: const Icon(Icons.local_gas_station_outlined),
+              ),
+              selectedIcon: const Icon(Icons.local_gas_station),
+              label: '4. التعبئة',
+            ),
+          ],
+        ),
       ),
     );
   }

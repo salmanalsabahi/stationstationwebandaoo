@@ -571,15 +571,45 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        titleSpacing: 14,
+        title: Row(
           children: [
-            Text('دورك · ${widget.user.name}', overflow: TextOverflow.ellipsis),
-            Text(
-              _activeBooking != null
-                  ? 'حجز نشط #${_activeBooking!.queueNumber}'
-                  : '${_vehicles.length} مركبة مسجلة',
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(fontSize: 11.5),
+            Container(
+              width: 38,
+              height: 38,
+              padding: const EdgeInsets.all(2),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: DawrakColors.border(context)),
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(7),
+                child: Image.asset('assets/ypc_logo.png', fit: BoxFit.contain),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    widget.user.name,
+                    style: DawrakTheme.displayTitle(
+                      fontSize: 16,
+                      color: DawrakColors.textPrimary(context),
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  Text(
+                    _activeBooking != null
+                        ? 'حجز نشط #${_activeBooking!.queueNumber} · ${_activeBooking!.stationName}'
+                        : '${_vehicles.length} مركبة مسجلة · ${_stations.where((s) => s.overallState == 'الحجز متاح').length} محطة متاحة',
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(fontSize: 11.5),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
             ),
           ],
         ),
@@ -595,7 +625,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
           IconButton(
             tooltip: 'تحديث',
             onPressed: () => _refreshAll(),
-            icon: const Icon(Icons.refresh),
+            icon: const Icon(Icons.refresh_rounded),
           ),
         ],
       ),
@@ -664,47 +694,55 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
           ),
         ],
       ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tabIndex,
-        onDestinationSelected: (idx) {
-          setState(() => _tabIndex = idx);
-          if (idx == 3 && _unreadCount > 0) {
-            widget.api.markAllNotificationsRead().then((_) {
-              if (mounted) setState(() => _unreadCount = 0);
-            }).catchError((_) {});
-          }
-        },
-        destinations: [
-          const NavigationDestination(
-            icon: Icon(Icons.qr_code_2_outlined),
-            selectedIcon: Icon(Icons.qr_code_2),
-            label: 'حجزي',
+      bottomNavigationBar: Container(
+        decoration: BoxDecoration(
+          color: DawrakColors.chrome(context),
+          border: Border(
+            top: BorderSide(color: DawrakColors.border(context), width: 1),
           ),
-          const NavigationDestination(
-            icon: Icon(Icons.local_gas_station_outlined),
-            selectedIcon: Icon(Icons.local_gas_station),
-            label: 'المحطات',
-          ),
-          const NavigationDestination(
-            icon: Icon(Icons.directions_car_outlined),
-            selectedIcon: Icon(Icons.directions_car),
-            label: 'مركباتي',
-          ),
-          NavigationDestination(
-            icon: Badge(
-              isLabelVisible: _unreadCount > 0,
-              label: Text('$_unreadCount'),
-              child: const Icon(Icons.notifications_outlined),
+        ),
+        child: NavigationBar(
+          selectedIndex: _tabIndex,
+          onDestinationSelected: (idx) {
+            setState(() => _tabIndex = idx);
+            if (idx == 3 && _unreadCount > 0) {
+              widget.api.markAllNotificationsRead().then((_) {
+                if (mounted) setState(() => _unreadCount = 0);
+              }).catchError((_) {});
+            }
+          },
+          destinations: [
+            const NavigationDestination(
+              icon: Icon(Icons.qr_code_2_outlined),
+              selectedIcon: Icon(Icons.qr_code_2),
+              label: 'حجزي',
             ),
-            selectedIcon: const Icon(Icons.notifications),
-            label: 'الإشعارات',
-          ),
-          const NavigationDestination(
-            icon: Icon(Icons.settings_outlined),
-            selectedIcon: Icon(Icons.settings),
-            label: 'الإعدادات',
-          ),
-        ],
+            const NavigationDestination(
+              icon: Icon(Icons.local_gas_station_outlined),
+              selectedIcon: Icon(Icons.local_gas_station),
+              label: 'المحطات',
+            ),
+            const NavigationDestination(
+              icon: Icon(Icons.directions_car_outlined),
+              selectedIcon: Icon(Icons.directions_car),
+              label: 'مركباتي',
+            ),
+            NavigationDestination(
+              icon: Badge(
+                isLabelVisible: _unreadCount > 0,
+                label: Text('$_unreadCount'),
+                child: const Icon(Icons.notifications_outlined),
+              ),
+              selectedIcon: const Icon(Icons.notifications),
+              label: 'الإشعارات',
+            ),
+            const NavigationDestination(
+              icon: Icon(Icons.settings_outlined),
+              selectedIcon: Icon(Icons.settings),
+              label: 'الإعدادات',
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -761,11 +799,12 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     final bk = _activeBooking;
     final completedCount = _history.where((h) => h.status == 'completed').length;
     final readyVehicles = _vehicles.where((v) => !v.isInCooldown).length;
+    final openStationsCount = _stations.where((s) => s.overallState == 'الحجز متاح').length;
 
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        // Compact Driver Telemetry Summary
+        // Compact Driver Telemetry Summary (Tappable shortcuts)
         Row(
           children: [
             Expanded(
@@ -773,6 +812,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                 label: 'مركبات جاهزة',
                 value: '$readyVehicles / ${_vehicles.length}',
                 icon: Icons.directions_car_filled_outlined,
+                onTap: () => setState(() => _tabIndex = 2),
               ),
             ),
             const SizedBox(width: 10),
@@ -787,8 +827,30 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
             Expanded(
               child: _DriverKpiCard(
                 label: 'محطات متاحة',
-                value: '${_stations.where((s) => s.overallState == 'الحجز متاح').length}',
+                value: '$openStationsCount',
                 icon: Icons.ev_station_outlined,
+                onTap: () => setState(() => _tabIndex = 1),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        // Quick Shortcuts Row
+        Row(
+          children: [
+            Expanded(
+              child: _QuickShortcutTile(
+                icon: Icons.local_gas_station_rounded,
+                label: 'استعراض المحطات',
+                onTap: () => setState(() => _tabIndex = 1),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: _QuickShortcutTile(
+                icon: Icons.directions_car_rounded,
+                label: 'إدارة المركبات',
+                onTap: () => setState(() => _tabIndex = 2),
               ),
             ),
           ],
@@ -1893,32 +1955,82 @@ class _DriverKpiCard extends StatelessWidget {
   final String label;
   final String value;
   final IconData icon;
+  final VoidCallback? onTap;
 
   const _DriverKpiCard({
     required this.label,
     required this.value,
     required this.icon,
+    this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
     final accent = DawrakColors.accent(context);
     return Card(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(icon, size: 17, color: accent),
-            const SizedBox(height: 6),
-            Text(value, style: DawrakTheme.monoTabular(fontSize: 16, color: accent)),
-            const SizedBox(height: 2),
-            Text(
-              label,
-              style: TextStyle(fontSize: 11, color: DawrakColors.textSecondary(context)),
-              overflow: TextOverflow.ellipsis,
-            ),
-          ],
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(icon, size: 17, color: accent),
+              const SizedBox(height: 6),
+              Text(value, style: DawrakTheme.monoTabular(fontSize: 16, color: accent)),
+              const SizedBox(height: 2),
+              Text(
+                label,
+                style: TextStyle(fontSize: 11, color: DawrakColors.textSecondary(context)),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _QuickShortcutTile extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  const _QuickShortcutTile({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = DawrakColors.accent(context);
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 18, color: accent),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 12.8,
+                    fontWeight: FontWeight.w700,
+                    color: DawrakColors.textPrimary(context),
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

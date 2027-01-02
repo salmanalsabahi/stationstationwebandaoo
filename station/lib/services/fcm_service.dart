@@ -68,7 +68,7 @@ class FcmService {
       );
 
       _onMessageSub = FirebaseMessaging.onMessage.listen((RemoteMessage message) {
-        final title = message.notification?.title ?? message.data['title']?.toString() ?? 'إشعار دورك';
+        final title = message.notification?.title ?? message.data['title']?.toString() ?? 'إشعار شركة النفط اليمنية';
         final body = message.notification?.body ?? message.data['body']?.toString() ?? '';
         final type = message.data['type']?.toString() ?? 'general';
         if (title.isNotEmpty || body.isNotEmpty) {

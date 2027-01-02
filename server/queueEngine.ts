@@ -63,7 +63,56 @@ export interface AllocationPreviewResult {
 }
 
 export function normalizePlate(raw: string): string {
-  return raw.trim().replace(/\s+/g, ' ').toUpperCase();
+  return raw
+    .replace(/[\u0660-\u0669]/g, (ch) => String(ch.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (ch) => String(ch.charCodeAt(0) - 0x06f0))
+    .replace(/[\u0640\u200B-\u200F\uFEFF]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toUpperCase();
+}
+
+export async function getPlateCooldownEndMs(
+  plateNumber: string,
+  vehicleCooldownUntil?: string | null
+): Promise<number | null> {
+  const cleanPlate = normalizePlate(plateNumber);
+  const rawTrimmed = plateNumber.trim();
+  const cooldownHours = Math.max(0, await getSettingNumber('cooldown_hours', 72));
+  const nowMs = Date.now();
+
+  let maxCooldownMs = 0;
+  if (vehicleCooldownUntil) {
+    const parsed = new Date(vehicleCooldownUntil).getTime();
+    if (Number.isFinite(parsed) && parsed > maxCooldownMs) {
+      maxCooldownMs = parsed;
+    }
+  }
+
+  if (cooldownHours > 0) {
+    const lastFueling = await dbGet<{ fueled_at: string }>(
+      `SELECT fueled_at FROM fueling_records
+       WHERE plate_number = ? OR plate_number = ?
+       ORDER BY id DESC
+       LIMIT 1`,
+      cleanPlate,
+      rawTrimmed
+    );
+    if (lastFueling?.fueled_at) {
+      const fueledMs = new Date(lastFueling.fueled_at).getTime();
+      if (Number.isFinite(fueledMs)) {
+        const recordCooldownMs = fueledMs + cooldownHours * 60 * 60 * 1000;
+        if (recordCooldownMs > maxCooldownMs) {
+          maxCooldownMs = recordCooldownMs;
+        }
+      }
+    }
+  }
+
+  return maxCooldownMs > nowMs ? maxCooldownMs : null;
 }
 
 export async function calculateAllocationPlan(input: AllocationPreviewInput): Promise<AllocationPreviewResult> {
@@ -315,8 +364,9 @@ export async function createDriverBooking(params: {
       throw new DomainError(404, 'VEHICLE_NOT_FOUND', 'المركبة غير موجودة أو لا تتبع حسابك.');
     }
 
-    if (vehicle.cooldown_until && new Date(vehicle.cooldown_until).getTime() > Date.now()) {
-      const remainingHrs = Math.ceil((new Date(vehicle.cooldown_until).getTime() - Date.now()) / (1000 * 60 * 60));
+    const cooldownEndMs = await getPlateCooldownEndMs(vehicle.plate_number, vehicle.cooldown_until);
+    if (cooldownEndMs) {
+      const remainingHrs = Math.max(1, Math.ceil((cooldownEndMs - Date.now()) / (1000 * 60 * 60)));
       throw new DomainError(
         409,
         'VEHICLE_IN_COOLDOWN',
@@ -513,7 +563,7 @@ export async function createDriverBooking(params: {
       await createNotification({
         userId: params.user.id,
         type: 'booking_confirmed',
-        title: 'تم تأكيد الحجز — لا تتحرك الآن',
+        title: 'شركة النفط اليمنية · تم تأكيد الحجز — لا تتحرك الآن',
         body: `تم تثبيت دورك رقم ${queueNumber} في ${station.name} (الدفعة ${availableBatch.batch_number}). انتظر بعيداً عن المحطة حتى تصلك رسالة «تحرك الآن».`,
         relatedBookingId: bookingId,
       });
@@ -1022,13 +1072,15 @@ export async function verifyArrival(params: {
       batch_id: number | null;
       status: string;
       plate_number: string;
+      vehicle_cooldown_until: string | null;
       vehicle_type: 'car' | 'motorcycle';
       driver_name: string;
       driver_phone: string;
       batch_number: number | null;
       alloc_status: string;
     }>(
-      `SELECT bk.*, v.plate_number, v.type as vehicle_type, u.name as driver_name, u.phone as driver_phone,
+      `SELECT bk.*, v.plate_number, v.cooldown_until as vehicle_cooldown_until, v.type as vehicle_type,
+              u.name as driver_name, u.phone as driver_phone,
               b.batch_number, fa.status as alloc_status
        FROM bookings bk
        JOIN vehicles v ON v.id = bk.vehicle_id
@@ -1065,6 +1117,16 @@ export async function verifyArrival(params: {
         400,
         'PLATE_MISMATCH',
         `رقم اللوحة المدخل لا يطابق اللوحة المسجلة في الحجز (${booking.plate_number}). الحجز غير قابل للتحويل.`
+      );
+    }
+
+    const activeCooldownMs = await getPlateCooldownEndMs(booking.plate_number, booking.vehicle_cooldown_until);
+    if (activeCooldownMs) {
+      const remainingHrs = Math.max(1, Math.ceil((activeCooldownMs - Date.now()) / (1000 * 60 * 60)));
+      throw new DomainError(
+        409,
+        'VEHICLE_IN_COOLDOWN',
+        `هذه اللوحة في فترة المنع بعد تعبئة حديثة. متبقي تقريباً ${remainingHrs} ساعة قبل إمكانية التعبئة مجدداً.`
       );
     }
 

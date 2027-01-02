@@ -10,7 +10,8 @@ class DawrakColors {
   static const Color amberLight = Color(0xFFF5C96B);
 
   // Daylight High-Contrast (Outdoor Sun)
-  static const Color lightCanvas = Color(0xFFF4F7F8);
+  static const Color lightCanvas = Color(0xFFF2F6F8);
+  static const Color lightChrome = Color(0xFFFAFBFD);
   static const Color lightSurface = Color(0xFFFFFFFF);
   static const Color lightSurfaceMuted = Color(0xFFEDF2F4);
   static const Color lightBorder = Color(0xFFE2E8F0);
@@ -19,6 +20,7 @@ class DawrakColors {
 
   // Night Ops Canvas (Executive Slate matching Web Night Mode)
   static const Color darkCanvas = Color(0xFF0B171D);
+  static const Color darkChrome = Color(0xFF11222B);
   static const Color darkSurface = Color(0xFF132630);
   static const Color darkSurfaceMuted = Color(0xFF0E1E26);
   static const Color darkBorder = Color(0xFF243E4B);
@@ -45,6 +47,7 @@ class DawrakColors {
   static bool isDark(BuildContext context) => Theme.of(context).brightness == Brightness.dark;
 
   static Color canvas(BuildContext context) => isDark(context) ? darkCanvas : lightCanvas;
+  static Color chrome(BuildContext context) => isDark(context) ? darkChrome : lightChrome;
   static Color surface(BuildContext context) => isDark(context) ? darkSurface : lightSurface;
   static Color softSurface(BuildContext context) => isDark(context) ? darkSurfaceMuted : lightSurfaceMuted;
   static Color border(BuildContext context) => isDark(context) ? darkBorder : lightBorder;
@@ -131,7 +134,7 @@ class DawrakTheme {
         ),
       ),
       appBarTheme: AppBarTheme(
-        backgroundColor: DawrakColors.lightSurface,
+        backgroundColor: DawrakColors.lightChrome,
         foregroundColor: DawrakColors.lightTextPrimary,
         elevation: 0,
         scrolledUnderElevation: 0,
@@ -251,7 +254,8 @@ class DawrakTheme {
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(
-        backgroundColor: DawrakColors.lightSurface,
+        backgroundColor: DawrakColors.lightChrome,
+        surfaceTintColor: Colors.transparent,
         elevation: 0,
         height: 68,
         indicatorColor: DawrakColors.primaryTeal.withValues(alpha: 0.12),
@@ -319,7 +323,7 @@ class DawrakTheme {
         ),
       ),
       appBarTheme: AppBarTheme(
-        backgroundColor: DawrakColors.darkSurface,
+        backgroundColor: DawrakColors.darkChrome,
         foregroundColor: DawrakColors.darkTextPrimary,
         elevation: 0,
         scrolledUnderElevation: 0,
@@ -447,7 +451,8 @@ class DawrakTheme {
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(
-        backgroundColor: DawrakColors.darkSurface,
+        backgroundColor: DawrakColors.darkChrome,
+        surfaceTintColor: Colors.transparent,
         elevation: 0,
         height: 68,
         indicatorColor: DawrakColors.amberAccent.withValues(alpha: 0.18),

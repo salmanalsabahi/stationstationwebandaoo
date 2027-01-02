@@ -12,8 +12,10 @@ import {
   dbInfo,
   dbRun,
   getSettingNumber,
+  getSettingString,
   initDatabase,
   runInTransaction,
+  upsertSetting,
   writeAuditLog,
 } from './server/db.ts';
 import { isFcmConfigured } from './server/fcm.ts';
@@ -40,6 +42,7 @@ import {
   createFuelAllocation,
   DomainError,
   getBookingDetailById,
+  getPlateCooldownEndMs,
   normalizePlate,
   setAllocationControlState,
   verifyArrival,
@@ -91,6 +94,66 @@ app.get('/api/v1/health', async (_req: Request, res: Response) => {
     await dbGet('SELECT 1 as ok');
     const info = dbInfo();
     res.json({ ok: true, dbEngine: info.engine, database: info.database, fcmConfigured: isFcmConfigured() });
+  } catch (err) {
+    handleRouteError(res, err);
+  }
+});
+
+async function loadMobileAppConfig() {
+  const [
+    googlePlayUrl,
+    appStoreUrl,
+    apkUrl,
+    huaweiUrl,
+    latestVersion,
+    latestBuild,
+    forceUpdateRaw,
+    releaseNotes,
+    webBannerRaw,
+    policyTerms,
+    companyName,
+    companyTagline,
+    companySupportPhone,
+    companyAddress,
+  ] = await Promise.all([
+    getSettingString('app_google_play_url', ''),
+    getSettingString('app_app_store_url', ''),
+    getSettingString('app_apk_url', ''),
+    getSettingString('app_huawei_url', ''),
+    getSettingString('app_latest_version', '1.0.0'),
+    getSettingNumber('app_latest_build', 1),
+    getSettingString('app_force_update', '0'),
+    getSettingString('app_release_notes', ''),
+    getSettingString('app_web_banner_enabled', '1'),
+    getSettingString('app_policy_terms', ''),
+    getSettingString('company_name', 'شركة النفط اليمنية'),
+    getSettingString('company_tagline', 'رقابة الوقود وإدارة النظام'),
+    getSettingString('company_support_phone', ''),
+    getSettingString('company_address', ''),
+  ]);
+
+  return {
+    googlePlayUrl: googlePlayUrl.trim(),
+    appStoreUrl: appStoreUrl.trim(),
+    apkUrl: apkUrl.trim(),
+    huaweiUrl: huaweiUrl.trim(),
+    latestVersion: latestVersion.trim() || '1.0.0',
+    latestBuild: Number.isFinite(latestBuild) && latestBuild > 0 ? Math.floor(latestBuild) : 1,
+    forceUpdate: forceUpdateRaw.trim() === '1' || forceUpdateRaw.trim().toLowerCase() === 'true',
+    releaseNotes: releaseNotes.trim(),
+    webBannerEnabled: webBannerRaw.trim() !== '0' && webBannerRaw.trim().toLowerCase() !== 'false',
+    policyTerms: policyTerms.trim(),
+    companyName: companyName.trim() || 'شركة النفط اليمنية',
+    companyTagline: companyTagline.trim() || 'رقابة الوقود وإدارة النظام',
+    companySupportPhone: companySupportPhone.trim(),
+    companyAddress: companyAddress.trim(),
+  };
+}
+
+app.get('/api/v1/app-config', async (_req: Request, res: Response) => {
+  try {
+    const config = await loadMobileAppConfig();
+    res.json({ ok: true, config });
   } catch (err) {
     handleRouteError(res, err);
   }
@@ -293,6 +356,91 @@ app.get('/api/v1/auth/me', requireAuth, (req: AuthedRequest, res: Response) => {
   res.json({ ok: true, user: req.user });
 });
 
+app.put('/api/v1/auth/profile', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const { name, phone, currentPassword, newPassword } = req.body ?? {};
+    const userId = req.user!.id;
+
+    const currentUser = await dbGet<{ id: number; name: string; phone: string; password_hash: string }>(
+      `SELECT id, name, phone, password_hash FROM users WHERE id = ?`,
+      userId
+    );
+    if (!currentUser) {
+      throw new DomainError(404, 'USER_NOT_FOUND', 'المستخدم غير موجود.');
+    }
+
+    const nextName = typeof name === 'string' && name.trim().length > 0 ? name.trim() : currentUser.name;
+    if (nextName.length < 2 || nextName.length > 80) {
+      throw new DomainError(400, 'INVALID_NAME', 'يجب أن يكون الاسم بين حرفين و80 حرفاً.');
+    }
+
+    const nextPhone = typeof phone === 'string' && phone.trim().length > 0 ? cleanPhone(phone) : currentUser.phone;
+    if (!/^[0-9+]{7,15}$/.test(nextPhone)) {
+      throw new DomainError(400, 'INVALID_PHONE', 'يرجى إدخال رقم هاتف صحيح (7 إلى 15 رقماً).');
+    }
+
+    if (nextPhone !== currentUser.phone) {
+      const duplicate = await dbGet(`SELECT id FROM users WHERE phone = ? AND id != ?`, nextPhone, userId);
+      if (duplicate) {
+        throw new DomainError(409, 'PHONE_EXISTS', 'رقم الهاتف مستخدم لحساب آخر بالفعل.');
+      }
+    }
+
+    const wantsPasswordChange = typeof newPassword === 'string' && newPassword.trim().length > 0;
+    let nextPasswordHash = currentUser.password_hash;
+
+    if (wantsPasswordChange) {
+      if (typeof currentPassword !== 'string' || !currentPassword) {
+        throw new DomainError(400, 'CURRENT_PASSWORD_REQUIRED', 'يرجى إدخال كلمة المرور الحالية لتأكيد التغيير.');
+      }
+      if (!verifyPassword(currentPassword, currentUser.password_hash)) {
+        throw new DomainError(401, 'INVALID_CURRENT_PASSWORD', 'كلمة المرور الحالية غير صحيحة.');
+      }
+      if (newPassword.length < 6 || newPassword.length > 128) {
+        throw new DomainError(400, 'WEAK_PASSWORD', 'كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل.');
+      }
+      nextPasswordHash = hashPassword(newPassword);
+    }
+
+    await runInTransaction(async () => {
+      await dbRun(
+        `UPDATE users SET name = ?, phone = ?, password_hash = ? WHERE id = ?`,
+        nextName,
+        nextPhone,
+        nextPasswordHash,
+        userId
+      );
+
+      if (wantsPasswordChange && req.authToken) {
+        await dbRun(`DELETE FROM sessions WHERE user_id = ? AND token != ?`, userId, req.authToken);
+      }
+
+      await writeAuditLog({
+        actorId: userId,
+        actorName: nextName,
+        actorRole: req.user!.role,
+        action: 'UPDATE_SELF_PROFILE',
+        entity: 'user',
+        entityId: userId,
+        details: wantsPasswordChange
+          ? `تحديث بيانات الحساب وتغيير كلمة المرور (${nextPhone})`
+          : `تحديث بيانات الحساب (${nextName} · ${nextPhone})`,
+      });
+    });
+
+    const updatedUser = await loadUserWithStation(userId);
+    res.json({
+      ok: true,
+      user: updatedUser,
+      message: wantsPasswordChange
+        ? 'تم تحديث بيانات الحساب وتغيير كلمة المرور بنجاح.'
+        : 'تم حفظ تحديثات الحساب بنجاح.',
+    });
+  } catch (err) {
+    handleRouteError(res, err);
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Driver: Vehicles, Safe Stations Projection, Bookings, Notifications, Complaints
 // ---------------------------------------------------------------------------
@@ -329,13 +477,17 @@ app.post('/api/v1/vehicles', requireAuth, requireRoles('driver', 'admin'), async
       throw new DomainError(409, 'PLATE_EXISTS', 'رقم اللوحة هذا مسجل مسبقاً في النظام ولا يمكن تكراره.');
     }
 
+    const inheritedCooldownMs = await getPlateCooldownEndMs(normalized);
+    const inheritedCooldownIso = inheritedCooldownMs ? new Date(inheritedCooldownMs).toISOString() : null;
+
     const nowIso = new Date().toISOString();
     const result = await dbRun(
-      `INSERT INTO vehicles (user_id, type, plate_number, fuel_type, created_at) VALUES (?, ?, ?, ?, ?)`,
+      `INSERT INTO vehicles (user_id, type, plate_number, fuel_type, cooldown_until, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
       req.user!.id,
       type,
       normalized,
       fuelType,
+      inheritedCooldownIso,
       nowIso
     );
 
@@ -363,8 +515,8 @@ app.post('/api/v1/vehicles', requireAuth, requireRoles('driver', 'admin'), async
 app.delete('/api/v1/vehicles/:id', requireAuth, async (req: AuthedRequest, res: Response) => {
   try {
     const vehicleId = Number(req.params.id);
-    const vehicle = await dbGet<{ id: number; user_id: number; plate_number: string }>(
-      `SELECT id, user_id, plate_number FROM vehicles WHERE id = ?`,
+    const vehicle = await dbGet<{ id: number; user_id: number; plate_number: string; cooldown_until: string | null }>(
+      `SELECT id, user_id, plate_number, cooldown_until FROM vehicles WHERE id = ?`,
       vehicleId
     );
 
@@ -378,6 +530,16 @@ app.delete('/api/v1/vehicles/:id', requireAuth, async (req: AuthedRequest, res: 
     );
     if (active) {
       throw new DomainError(409, 'VEHICLE_HAS_ACTIVE_BOOKING', 'لا يمكن حذف مركبة لها حجز نشط حالياً.');
+    }
+
+    const cooldownEndMs = await getPlateCooldownEndMs(vehicle.plate_number, vehicle.cooldown_until);
+    if (cooldownEndMs) {
+      const remainingHrs = Math.max(1, Math.ceil((cooldownEndMs - Date.now()) / (1000 * 60 * 60)));
+      throw new DomainError(
+        409,
+        'VEHICLE_IN_COOLDOWN_DELETE_BLOCKED',
+        `لا يمكن حذف مركبة خلال فترة المنع بعد التعبئة. متبقي تقريباً ${remainingHrs} ساعة.`
+      );
     }
 
     await dbRun(`DELETE FROM vehicles WHERE id = ?`, vehicleId);
@@ -1062,7 +1224,7 @@ app.post(
       }
 
       const customMsg = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
-      const title = 'نداء خاص بدورك — توجه للمحطة الآن';
+      const title = 'شركة النفط اليمنية · نداء خاص — توجه للمحطة الآن';
       const body =
         customMsg ||
         `المركبة ${booking.plate_number} في ${booking.station_name} (دور #${booking.queue_number} · الرمز ${booking.manual_code}): حان دورك للتعبئة، يرجى الحضور إلى المحطة الآن.`;
@@ -1123,6 +1285,9 @@ app.post(
 
         const cleanPlate = normalizePlate(plateNumber);
         const nowIso = new Date().toISOString();
+        const cooldownHours = Math.max(0, await getSettingNumber('cooldown_hours', 72));
+        const cooldownUntil = new Date(Date.now() + cooldownHours * 60 * 60 * 1000).toISOString();
+
         await dbRun(
           `INSERT INTO fueling_records (
             booking_id, allocation_id, station_id, station_staff_id, plate_number, liters, fueled_at, is_manual_exception, exception_reason
@@ -1134,6 +1299,12 @@ app.post(
           numLiters,
           nowIso,
           reason.trim()
+        );
+
+        await dbRun(
+          `UPDATE vehicles SET cooldown_until = ? WHERE plate_number = ?`,
+          cooldownUntil,
+          cleanPlate
         );
 
         await dbRun(
@@ -1428,7 +1599,7 @@ app.post('/api/v1/admin/broadcast', requireAuth, requireRoles('admin'), async (r
       await createNotification({
         userId: u.id,
         type: validSeverity === 'urgent' ? 'official_urgent' : 'official_broadcast',
-        title: `تعميم رسمي: ${title.trim()}`,
+        title: `شركة النفط اليمنية · ${title.trim()}`,
         body: message.trim(),
       });
     }
@@ -1771,13 +1942,34 @@ app.post('/api/v1/admin/users', requireAuth, requireRoles('admin'), async (req: 
 app.patch('/api/v1/admin/users/:id', requireAuth, requireRoles('admin'), async (req: AuthedRequest, res: Response) => {
   try {
     const targetId = Number(req.params.id);
-    const { role, status, stationId } = req.body ?? {};
-    const existing = await dbGet<{ id: number; name: string; role: string; status: string }>(
-      `SELECT id, name, role, status FROM users WHERE id = ?`,
+    const { name, phone, password, role, status, stationId } = req.body ?? {};
+    const existing = await dbGet<{ id: number; name: string; phone: string; role: string; status: string }>(
+      `SELECT id, name, phone, role, status FROM users WHERE id = ?`,
       targetId
     );
     if (!existing) {
       throw new DomainError(404, 'USER_NOT_FOUND', 'المستخدم غير موجود.');
+    }
+
+    const nextName = typeof name === 'string' && name.trim().length > 0 ? name.trim() : existing.name;
+    if (nextName.length < 2 || nextName.length > 80) {
+      throw new DomainError(400, 'INVALID_NAME', 'يجب أن يكون الاسم بين حرفين و80 حرفاً.');
+    }
+
+    const nextPhone = typeof phone === 'string' && phone.trim().length > 0 ? cleanPhone(phone) : existing.phone;
+    if (!/^[0-9+]{7,15}$/.test(nextPhone)) {
+      throw new DomainError(400, 'INVALID_PHONE', 'يرجى إدخال رقم هاتف صحيح (7 إلى 15 رقماً).');
+    }
+    if (nextPhone !== existing.phone) {
+      const dupPhone = await dbGet(`SELECT id FROM users WHERE phone = ? AND id != ?`, nextPhone, targetId);
+      if (dupPhone) {
+        throw new DomainError(409, 'PHONE_EXISTS', 'رقم الهاتف مستخدم لحساب آخر بالفعل.');
+      }
+    }
+
+    const hasNewPassword = typeof password === 'string' && password.trim().length > 0;
+    if (hasNewPassword && (password.length < 6 || password.length > 128)) {
+      throw new DomainError(400, 'WEAK_PASSWORD', 'كلمة المرور يجب أن تكون 6 أحرف على الأقل.');
     }
 
     const nextRole = role ?? existing.role;
@@ -1808,13 +2000,34 @@ app.patch('/api/v1/admin/users/:id', requireAuth, requireRoles('admin'), async (
     }
 
     await runInTransaction(async () => {
-      await dbRun(
-        `UPDATE users SET role = ?, status = ?, restricted_until = CASE WHEN ? = 'active' THEN NULL ELSE restricted_until END WHERE id = ?`,
-        nextRole,
-        nextStatus,
-        nextStatus,
-        targetId
-      );
+      if (hasNewPassword) {
+        const nextHash = hashPassword(password);
+        await dbRun(
+          `UPDATE users SET name = ?, phone = ?, password_hash = ?, role = ?, status = ?, restricted_until = CASE WHEN ? = 'active' THEN NULL ELSE restricted_until END WHERE id = ?`,
+          nextName,
+          nextPhone,
+          nextHash,
+          nextRole,
+          nextStatus,
+          nextStatus,
+          targetId
+        );
+        if (targetId === req.user!.id && req.authToken) {
+          await dbRun(`DELETE FROM sessions WHERE user_id = ? AND token != ?`, targetId, req.authToken);
+        } else {
+          await revokeUserSessions(targetId);
+        }
+      } else {
+        await dbRun(
+          `UPDATE users SET name = ?, phone = ?, role = ?, status = ?, restricted_until = CASE WHEN ? = 'active' THEN NULL ELSE restricted_until END WHERE id = ?`,
+          nextName,
+          nextPhone,
+          nextRole,
+          nextStatus,
+          nextStatus,
+          targetId
+        );
+      }
 
       if (nextRole === 'station_staff' || nextRole === 'station_manager') {
         const staffRole = nextRole === 'station_manager' ? 'manager' : 'staff';
@@ -1846,11 +2059,12 @@ app.patch('/api/v1/admin/users/:id', requireAuth, requireRoles('admin'), async (
         action: 'UPDATE_USER_ACCESS',
         entity: 'user',
         entityId: targetId,
-        details: `تحديث صلاحية/حالة ${existing.name} إلى الدور (${nextRole}) والحالة (${nextStatus})`,
+        details: `تحديث بيانات/صلاحية ${nextName} (${nextPhone}) إلى الدور (${nextRole}) والحالة (${nextStatus})${hasNewPassword ? ' + تغيير كلمة المرور' : ''}`,
       });
     });
 
-    res.json({ ok: true, message: 'تم حفظ تعديلات الدور والحالة بنجاح.' });
+    const updatedSelf = targetId === req.user!.id ? await loadUserWithStation(targetId) : undefined;
+    res.json({ ok: true, user: updatedSelf, message: 'تم حفظ تعديلات الحساب بنجاح.' });
   } catch (err) {
     handleRouteError(res, err);
   }
@@ -2248,15 +2462,25 @@ app.put('/api/v1/admin/settings', requireAuth, requireRoles('admin'), async (req
     if (!Array.isArray(updates)) {
       throw new DomainError(400, 'INVALID_SETTINGS', 'صيغة الإعدادات غير صحيحة.');
     }
+    const allowedUpsertLabels: Record<string, string> = {
+      company_name: 'اسم الشركة الرسمي الظاهر في التطبيق واللوحة',
+      company_tagline: 'الوصف المختصر للشركة',
+      company_support_phone: 'رقم التواصل والدعم الرسمي للشركة',
+      company_address: 'عنوان المقر الرئيسي للشركة',
+    };
     const nowIso = new Date().toISOString();
     for (const item of updates) {
       if (typeof item.key === 'string' && (typeof item.value === 'string' || typeof item.value === 'number')) {
-        await dbRun(
-          `UPDATE settings SET value = ?, updated_at = ? WHERE \`key\` = ?`,
-          String(item.value),
-          nowIso,
-          item.key
-        );
+        if (allowedUpsertLabels[item.key]) {
+          await upsertSetting(item.key, String(item.value).trim(), allowedUpsertLabels[item.key]);
+        } else {
+          await dbRun(
+            `UPDATE settings SET value = ?, updated_at = ? WHERE \`key\` = ?`,
+            String(item.value),
+            nowIso,
+            item.key
+          );
+        }
       }
     }
     await writeAuditLog({
@@ -2266,9 +2490,66 @@ app.put('/api/v1/admin/settings', requireAuth, requireRoles('admin'), async (req
       action: 'UPDATE_SETTINGS',
       entity: 'settings',
       entityId: null,
-      details: 'تحديث الإعدادات العامة للنظام',
+      details: 'تحديث الإعدادات العامة وهوية شركة النفط اليمنية',
     });
     res.json({ ok: true, message: 'تم حفظ الإعدادات بنجاح.' });
+  } catch (err) {
+    handleRouteError(res, err);
+  }
+});
+
+app.put('/api/v1/admin/app-config', requireAuth, requireRoles('admin'), async (req: AuthedRequest, res: Response) => {
+  try {
+    const body = req.body ?? {};
+    const validateOptionalUrl = (val: unknown, fieldName: string): string => {
+      if (typeof val !== 'string') return '';
+      const trimmed = val.trim();
+      if (!trimmed) return '';
+      if (!/^https?:\/\/.+/i.test(trimmed)) {
+        throw new DomainError(400, 'INVALID_URL', `يجب أن يبدأ رابط ${fieldName} بـ https:// أو http://`);
+      }
+      return trimmed;
+    };
+
+    const googlePlayUrl = validateOptionalUrl(body.googlePlayUrl, 'Google Play');
+    const appStoreUrl = validateOptionalUrl(body.appStoreUrl, 'App Store');
+    const apkUrl = validateOptionalUrl(body.apkUrl, 'APK المباشر');
+    const huaweiUrl = validateOptionalUrl(body.huaweiUrl, 'Huawei AppGallery');
+
+    const latestVersion = typeof body.latestVersion === 'string' && body.latestVersion.trim()
+      ? body.latestVersion.trim()
+      : '1.0.0';
+    const latestBuildNum = Math.max(1, Math.floor(Number(body.latestBuild) || 1));
+    const forceUpdate = Boolean(body.forceUpdate);
+    const webBannerEnabled = body.webBannerEnabled !== false;
+    const releaseNotes = typeof body.releaseNotes === 'string' ? body.releaseNotes.trim() : '';
+    const policyTerms = typeof body.policyTerms === 'string' ? body.policyTerms.trim() : '';
+
+    await Promise.all([
+      upsertSetting('app_google_play_url', googlePlayUrl, 'رابط تطبيق الأندرويد على Google Play'),
+      upsertSetting('app_app_store_url', appStoreUrl, 'رابط تطبيق الآيفون على App Store'),
+      upsertSetting('app_apk_url', apkUrl, 'رابط ملف التحميل المباشر APK'),
+      upsertSetting('app_huawei_url', huaweiUrl, 'رابط متجر Huawei AppGallery'),
+      upsertSetting('app_latest_version', latestVersion, 'أحدث رقم إصدار لتطبيق الجوال'),
+      upsertSetting('app_latest_build', String(latestBuildNum), 'أحدث رقم بناء (Build Number) لتطبيق الجوال'),
+      upsertSetting('app_force_update', forceUpdate ? '1' : '0', 'تحديث إجباري داخل تطبيق فلاتر (1/0)'),
+      upsertSetting('app_release_notes', releaseNotes, 'ملاحظات ومزايا التحديث الجديد'),
+      upsertSetting('app_web_banner_enabled', webBannerEnabled ? '1' : '0', 'إظهار شريط تنزيل التطبيق لزوار موقع الويب (1/0)'),
+      upsertSetting('app_policy_terms', policyTerms, 'السياسة والشروط العامة لاستخدام تطبيق شركة النفط اليمنية'),
+    ]);
+
+    await writeAuditLog({
+      actorId: req.user!.id,
+      actorName: req.user!.name,
+      actorRole: req.user!.role,
+      action: 'UPDATE_MOBILE_APP_CONFIG',
+      entity: 'settings',
+      entityId: null,
+      details: `تحديث روابط تنزيل التطبيق وإصدار التحديث (${latestVersion}+${latestBuildNum}${forceUpdate ? ' إجباري' : ''})`,
+    });
+
+    const config = await loadMobileAppConfig();
+    res.json({ ok: true, config, message: 'تم حفظ روابط التطبيق وإعدادات التحديث بنجاح.' });
   } catch (err) {
     handleRouteError(res, err);
   }

@@ -13,6 +13,7 @@ export interface SidebarNavItem {
 interface WorkspaceShellProps {
   user: AuthUser;
   roleLabel: string;
+  brandName?: string;
   portalSubtitle: string;
   navItems: SidebarNavItem[];
   activeNavId: string;
@@ -35,6 +36,7 @@ interface WorkspaceShellProps {
 export function WorkspaceShell({
   user,
   roleLabel,
+  brandName = 'شركة النفط اليمنية',
   portalSubtitle,
   navItems,
   activeNavId,
@@ -73,12 +75,14 @@ export function WorkspaceShell({
       {/* Brand Header */}
       <div className="flex h-16 items-center justify-between gap-3 border-b border-white/10 px-5 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#E5A93C] font-display text-base font-bold text-[#0F242D]">
-            د
-          </div>
+          <img
+            src="/ypc-logo.png"
+            alt={brandName}
+            className="h-9 w-9 shrink-0 rounded-xl bg-white object-contain p-0.5"
+          />
           <div className="min-w-0">
-            <div className="font-display text-base font-bold tracking-tight text-white whitespace-nowrap truncate">
-              دورك
+            <div className="font-display text-sm sm:text-base font-bold tracking-tight text-white whitespace-nowrap truncate">
+              {brandName}
             </div>
             <div className="text-[11px] text-slate-300/80 whitespace-nowrap truncate">
               {portalSubtitle}

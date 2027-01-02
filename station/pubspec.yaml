@@ -1,5 +1,5 @@
 name: station
-description: "تطبيق دورك الميداني للسائقين وموظفي المحطات — تنظيم مساربة المشتقات النفطية."
+description: "تطبيق شركة النفط اليمنية الميداني للسائقين وموظفي المحطات — تنظيم مساربة المشتقات النفطية."
 publish_to: 'none'
 version: 1.0.0+1
 
@@ -30,3 +30,5 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/ypc_logo.png

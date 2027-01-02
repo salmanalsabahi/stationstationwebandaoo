@@ -12,7 +12,7 @@ void main() {
     await tester.pumpWidget(DawrakApp(storage: storage, fcm: FcmService()));
     await tester.pumpAndSettle();
 
-    expect(find.text('دورك'), findsOneWidget);
+    expect(find.text('شركة النفط اليمنية'), findsOneWidget);
     expect(find.text('تسجيل الدخول'), findsOneWidget);
   });
 }
