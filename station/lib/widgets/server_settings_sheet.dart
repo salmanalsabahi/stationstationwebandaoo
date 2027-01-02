@@ -133,7 +133,7 @@ class _ServerSettingsSheetBodyState extends State<_ServerSettingsSheetBody> {
               keyboardType: TextInputType.url,
               decoration: const InputDecoration(
                 labelText: 'Server URL',
-                hintText: 'https://dawrak.yourdomain.com',
+                hintText: 'https://station.ishaqai.io',
                 prefixIcon: Icon(Icons.dns_outlined),
               ),
             ),

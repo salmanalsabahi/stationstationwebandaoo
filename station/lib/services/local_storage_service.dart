@@ -5,7 +5,7 @@ import '../models/dawrak_models.dart';
 class LocalStorageService {
   static const String defaultServerUrl = String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: 'https://dawrak.yourdomain.com',
+    defaultValue: 'https://station.ishaqai.io',
   );
 
   static const String _kServerUrl = 'dawrak_server_url';
