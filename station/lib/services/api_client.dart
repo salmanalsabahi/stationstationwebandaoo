@@ -23,7 +23,7 @@ class ApiException implements Exception {
 class NetworkUnavailableException implements Exception {
   final String message;
   const NetworkUnavailableException([
-    this.message = 'تعذر الاتصال بالسيرفر. تحقق من الإنترنت أو من رابط سيرفر Hostinger.',
+    this.message = 'تعذر الاتصال بالخادم. تحقق من اتصال الإنترنت وحاول مجدداً.',
   ]);
 
   @override
@@ -103,7 +103,7 @@ class ApiClient {
       throw ApiException(
         statusCode: response.statusCode,
         code: 'INVALID_RESPONSE',
-        message: 'استجابة غير متوقعة من السيرفر (${response.statusCode}). تأكد من صحة رابط Hostinger.',
+        message: 'استجابة غير متوقعة من الخادم (${response.statusCode}). حاول مرة أخرى لاحقاً.',
       );
     }
 

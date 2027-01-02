@@ -3,6 +3,7 @@ import 'dart:io' show Platform;
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'api_client.dart';
 
 @pragma('vm:entry-point')
@@ -27,6 +28,7 @@ class FcmPushPayload {
 }
 
 class FcmService {
+  static const MethodChannel _nativeNotifyChannel = MethodChannel('com.example.station/notifications');
   bool _initialized = false;
   bool get isAvailable => _initialized;
 
@@ -71,6 +73,9 @@ class FcmService {
         final type = message.data['type']?.toString() ?? 'general';
         if (title.isNotEmpty || body.isNotEmpty) {
           _foregroundController.add(FcmPushPayload(title: title, body: body, type: type));
+          if (!kIsWeb && Platform.isAndroid) {
+            _nativeNotifyChannel.invokeMethod('show', {'title': title, 'body': body}).catchError((_) {});
+          }
         }
       });
     } catch (e) {

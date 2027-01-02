@@ -4,8 +4,6 @@ import '../services/api_client.dart';
 import '../services/fcm_service.dart';
 import '../services/local_storage_service.dart';
 import '../theme/dawrak_theme.dart';
-import '../widgets/server_settings_sheet.dart';
-import 'settings_screen.dart';
 
 class AuthScreen extends StatefulWidget {
   final LocalStorageService storage;
@@ -30,6 +28,7 @@ class AuthScreen extends StatefulWidget {
 }
 
 class _AuthScreenState extends State<AuthScreen> {
+  String _portalRole = 'driver'; // driver | station
   bool _isRegister = false;
   bool _loading = false;
   bool _obscurePassword = true;
@@ -71,9 +70,22 @@ class _AuthScreenState extends State<AuthScreen> {
     });
 
     try {
-      final result = _isRegister
+      final result = (_portalRole == 'driver' && _isRegister)
           ? await widget.api.registerDriver(name: name, phone: phone, password: password)
           : await widget.api.login(phone: phone, password: password);
+
+      if (_portalRole == 'station' && result.user.role == 'driver') {
+        setState(() {
+          _error = 'هذا الحساب مسجل كـ «سائق». اختر بوابة «سائق» أعلاه لتسجيل الدخول.';
+        });
+        return;
+      }
+      if (_portalRole == 'driver' && result.user.isStationOps) {
+        setState(() {
+          _error = 'هذا الحساب خاص بـ «${result.user.roleLabel}». اختر بوابة «موظف أو مدير محطة» أعلاه للدخول.';
+        });
+        return;
+      }
 
       await widget.storage.saveSession(result.token, result.user);
       if (mounted) {
@@ -86,34 +98,6 @@ class _AuthScreenState extends State<AuthScreen> {
         setState(() => _loading = false);
       }
     }
-  }
-
-  Future<void> _openServerSettings() async {
-    final updated = await showServerSettingsSheet(
-      context,
-      storage: widget.storage,
-      api: widget.api,
-    );
-    if (updated == true && mounted) {
-      setState(() => _error = null);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('تم تحديث رابط السيرفر بنجاح.')),
-      );
-    }
-  }
-
-  void _openSettingsScreen() {
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => SettingsScreen(
-          storage: widget.storage,
-          api: widget.api,
-          fcmService: widget.fcmService,
-          nightMode: widget.nightMode,
-          onToggleNightMode: widget.onToggleNightMode,
-        ),
-      ),
-    );
   }
 
   @override
@@ -155,11 +139,6 @@ class _AuthScreenState extends State<AuthScreen> {
               widget.nightMode ? Icons.wb_sunny_outlined : Icons.dark_mode_outlined,
               color: accent,
             ),
-          ),
-          IconButton(
-            tooltip: 'الإعدادات',
-            onPressed: _openSettingsScreen,
-            icon: const Icon(Icons.settings_outlined),
           ),
         ],
       ),
@@ -227,40 +206,92 @@ class _AuthScreenState extends State<AuthScreen> {
               ),
               const SizedBox(height: 18),
 
-              // Segmented Switch: Login vs Driver Register
-              Container(
-                padding: const EdgeInsets.all(4),
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.surface,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: border),
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: _SegmentButton(
-                        label: 'تسجيل الدخول',
-                        selected: !_isRegister,
-                        onTap: () => setState(() {
-                          _isRegister = false;
-                          _error = null;
-                        }),
-                      ),
-                    ),
-                    Expanded(
-                      child: _SegmentButton(
-                        label: 'حساب سائق جديد',
-                        selected: _isRegister,
-                        onTap: () => setState(() {
-                          _isRegister = true;
-                          _error = null;
-                        }),
-                      ),
-                    ),
-                  ],
-                ),
+              // Role Selector: Driver vs Station Staff/Manager
+              Text(
+                'اختر نوع الحساب للدخول',
+                style: theme.textTheme.titleMedium?.copyWith(fontSize: 14),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: _RolePortalCard(
+                      title: 'سائق',
+                      subtitle: 'حجز الدور · تذكرة QR',
+                      icon: Icons.directions_car_filled_outlined,
+                      selected: _portalRole == 'driver',
+                      onTap: () => setState(() {
+                        _portalRole = 'driver';
+                        _error = null;
+                      }),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _RolePortalCard(
+                      title: 'موظف / مدير محطة',
+                      subtitle: 'نداء الدفعات · التعبئة',
+                      icon: Icons.local_gas_station_rounded,
+                      selected: _portalRole == 'station',
+                      onTap: () => setState(() {
+                        _portalRole = 'station';
+                        _isRegister = false;
+                        _error = null;
+                      }),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+
+              if (_portalRole == 'driver') ...[
+                // Segmented Switch: Login vs Driver Register
+                Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.surface,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: border),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: _SegmentButton(
+                          label: 'تسجيل الدخول',
+                          selected: !_isRegister,
+                          onTap: () => setState(() {
+                            _isRegister = false;
+                            _error = null;
+                          }),
+                        ),
+                      ),
+                      Expanded(
+                        child: _SegmentButton(
+                          label: 'حساب سائق جديد',
+                          selected: _isRegister,
+                          onTap: () => setState(() {
+                            _isRegister = true;
+                            _error = null;
+                          }),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                _OperationsSummaryBox(
+                  icon: Icons.qr_code_2_rounded,
+                  title: _isRegister ? 'مزايا حساب السائق الجديد' : 'عمليات بوابة السائق',
+                  description: 'إضافة مركباتك، حجز الدور في المحطات المتاحة، عرض تذكرة QR، واستقبال إشعارات النداء للتعبئة.',
+                ),
+              ] else ...[
+                _OperationsSummaryBox(
+                  icon: Icons.verified_user_outlined,
+                  title: 'عمليات بوابة موظف ومدير المحطة',
+                  description: 'فتح الحصص وإدارتها، نداء الدفعات للسائقين، مسح QR والتحقق من اللوحة، وتأكيد التعبئة الميدانية.',
+                ),
+              ],
+              const SizedBox(height: 14),
 
               Card(
                 child: Padding(
@@ -268,7 +299,7 @@ class _AuthScreenState extends State<AuthScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      if (_isRegister) ...[
+                      if (_portalRole == 'driver' && _isRegister) ...[
                         TextField(
                           controller: _nameCtrl,
                           textInputAction: TextInputAction.next,
@@ -283,10 +314,12 @@ class _AuthScreenState extends State<AuthScreen> {
                         controller: _phoneCtrl,
                         keyboardType: TextInputType.phone,
                         textInputAction: TextInputAction.next,
-                        decoration: const InputDecoration(
-                          labelText: 'رقم الهاتف',
+                        decoration: InputDecoration(
+                          labelText: _portalRole == 'station'
+                              ? 'رقم هاتف الموظف أو مدير المحطة'
+                              : 'رقم هاتف السائق',
                           hintText: '77xxxxxxx',
-                          prefixIcon: Icon(Icons.phone_outlined),
+                          prefixIcon: const Icon(Icons.phone_outlined),
                         ),
                       ),
                       const SizedBox(height: 14),
@@ -343,7 +376,11 @@ class _AuthScreenState extends State<AuthScreen> {
                                   color: isDark ? DawrakColors.primaryTealDark : Colors.white,
                                 ),
                               )
-                            : Text(_isRegister ? 'إنشاء حساب سائق' : 'دخول إلى التطبيق'),
+                            : Text(
+                                _portalRole == 'station'
+                                    ? 'دخول موظف / مدير المحطة'
+                                    : (_isRegister ? 'إنشاء حساب سائق' : 'دخول السائق'),
+                              ),
                       ),
                     ],
                   ),
@@ -351,40 +388,11 @@ class _AuthScreenState extends State<AuthScreen> {
               ),
               const SizedBox(height: 14),
               Text(
-                'ملاحظة: حسابات موظفي ومديري المحطات تُنشأ حصراً من لوحة إدارة شركة النفط على الويب لمنع انتحال المحطات.',
+                _portalRole == 'station'
+                    ? 'حسابات موظفي ومديري المحطات تُنشأ من لوحة إدارة شركة النفط وتُسلم بيانات الدخول لصاحب المحطة أو الموظف.'
+                    : 'يمكن للسائق إنشاء حساب جديد مباشرة أو الدخول بحسابه المسجل، بينما حسابات المحطات تُنشأ من لوحة الإدارة.',
                 style: theme.textTheme.bodyMedium?.copyWith(fontSize: 12.5),
                 textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 16),
-              InkWell(
-                onTap: _openServerSettings,
-                borderRadius: BorderRadius.circular(12),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 14),
-                  decoration: BoxDecoration(
-                    color: DawrakColors.softSurface(context),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: border),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(Icons.dns_outlined, size: 16, color: accent),
-                      const SizedBox(width: 8),
-                      Flexible(
-                        child: Text(
-                          'السيرفر: ${widget.storage.serverUrl}',
-                          style: DawrakTheme.monoTabular(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: DawrakColors.textSecondary(context),
-                          ),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
               ),
             ],
           ),
@@ -430,6 +438,146 @@ class _SegmentButton extends StatelessWidget {
             color: selected ? selectedFg : unselectedFg,
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _RolePortalCard extends StatelessWidget {
+  final String title;
+  final String subtitle;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _RolePortalCard({
+    required this.title,
+    required this.subtitle,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = DawrakColors.isDark(context);
+    final accent = DawrakColors.accent(context);
+    final border = selected ? accent : DawrakColors.border(context);
+
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+        decoration: BoxDecoration(
+          color: selected
+              ? accent.withValues(alpha: isDark ? 0.14 : 0.08)
+              : Theme.of(context).colorScheme.surface,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: border, width: selected ? 1.8 : 1),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: selected ? accent : DawrakColors.softSurface(context),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(
+                icon,
+                size: 20,
+                color: selected
+                    ? (isDark ? DawrakColors.primaryTealDark : Colors.white)
+                    : DawrakColors.textSecondary(context),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                      color: DawrakColors.textPrimary(context),
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: DawrakColors.textSecondary(context),
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _OperationsSummaryBox extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String description;
+
+  const _OperationsSummaryBox({
+    required this.icon,
+    required this.title,
+    required this.description,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = DawrakColors.accent(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      decoration: BoxDecoration(
+        color: DawrakColors.softSurface(context),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: DawrakColors.border(context)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 20, color: accent),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800,
+                    color: DawrakColors.textPrimary(context),
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  description,
+                  style: TextStyle(
+                    fontSize: 11.8,
+                    height: 1.4,
+                    color: DawrakColors.textSecondary(context),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

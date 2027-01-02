@@ -8,7 +8,6 @@ class LocalStorageService {
     defaultValue: 'https://station.ishaqai.io',
   );
 
-  static const String _kServerUrl = 'dawrak_server_url';
   static const String _kAuthToken = 'dawrak_auth_token';
   static const String _kAuthUser = 'dawrak_auth_user';
   static const String _kNightMode = 'dawrak_night_mode';
@@ -28,17 +27,7 @@ class LocalStorageService {
     return LocalStorageService(prefs);
   }
 
-  String get serverUrl {
-    final saved = _prefs.getString(_kServerUrl)?.trim();
-    if (saved != null && saved.isNotEmpty) {
-      return _normalizeUrl(saved);
-    }
-    return _normalizeUrl(defaultServerUrl);
-  }
-
-  Future<void> setServerUrl(String url) async {
-    await _prefs.setString(_kServerUrl, _normalizeUrl(url));
-  }
+  String get serverUrl => _normalizeUrl(defaultServerUrl);
 
   String _normalizeUrl(String raw) {
     var clean = raw.trim();

@@ -5,7 +5,6 @@ import '../services/api_client.dart';
 import '../services/fcm_service.dart';
 import '../services/local_storage_service.dart';
 import '../theme/dawrak_theme.dart';
-import '../widgets/server_settings_sheet.dart';
 
 class SettingsScreen extends StatefulWidget {
   final AuthUser? user;
@@ -44,10 +43,7 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   late bool _nightMode;
   late bool _voiceEnabled;
-  bool _testingServer = false;
   bool _syncingFcm = false;
-  String? _healthStatus;
-  bool _healthOk = false;
 
   @override
   void initState() {
@@ -81,33 +77,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     widget.onVoiceChanged?.call(next);
   }
 
-  Future<void> _pingServer() async {
-    setState(() {
-      _testingServer = true;
-      _healthStatus = null;
-    });
-    final sw = Stopwatch()..start();
-    try {
-      final res = await widget.api.checkHealth(widget.storage.serverUrl);
-      sw.stop();
-      final engine = (res['dbEngine'] ?? '').toString();
-      if (!mounted) return;
-      setState(() {
-        _healthOk = true;
-        _healthStatus = 'متصل بالسيرفر (${sw.elapsedMilliseconds} ms · ${engine == 'mysql' ? 'MySQL' : engine})';
-      });
-    } catch (e) {
-      sw.stop();
-      if (!mounted) return;
-      setState(() {
-        _healthOk = false;
-        _healthStatus = e.toString();
-      });
-    } finally {
-      if (mounted) setState(() => _testingServer = false);
-    }
-  }
-
   Future<void> _syncFcmToken() async {
     final fcm = widget.fcmService;
     if (fcm == null) return;
@@ -119,8 +88,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         SnackBar(
           content: Text(
             fcm.isAvailable
-                ? 'تمت مزامنة رمز الإشعارات الفورية (FCM) مع الخادم بنجاح.'
-                : 'خدمة FCM غير مفعّلة في هذا البناء (أضف google-services.json عند بناء APK).',
+                ? 'تمت مزامنة الإشعارات الفورية بنجاح.'
+                : 'الإشعارات الفورية غير متاحة على هذا الجهاز حالياً.',
           ),
         ),
       );
@@ -131,20 +100,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       );
     } finally {
       if (mounted) setState(() => _syncingFcm = false);
-    }
-  }
-
-  Future<void> _editServerUrl() async {
-    final updated = await showServerSettingsSheet(
-      context,
-      storage: widget.storage,
-      api: widget.api,
-    );
-    if (updated == true && mounted) {
-      setState(() => _healthStatus = null);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('تم حفظ رابط الخادم الجديد.')),
-      );
     }
   }
 
@@ -183,7 +138,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final theme = Theme.of(context);
     final isDark = DawrakColors.isDark(context);
     final accent = DawrakColors.accent(context);
-    final border = DawrakColors.border(context);
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -419,108 +373,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const SizedBox(height: 18),
         ],
 
-        // 4. Server & Hostinger Connection
-        _SectionHeader(title: 'الخادم والمزامنة', icon: Icons.dns_outlined),
-        const SizedBox(height: 8),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text('رابط سيرفر Hostinger الحالي', style: theme.textTheme.bodyMedium?.copyWith(fontSize: 12.5)),
-                const SizedBox(height: 6),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: DawrakColors.softSurface(context),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: border),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(Icons.link, size: 17, color: accent),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Directionality(
-                          textDirection: TextDirection.ltr,
-                          child: Text(
-                            widget.storage.serverUrl,
-                            style: DawrakTheme.monoTabular(fontSize: 12.5, fontWeight: FontWeight.w600),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                if (_healthStatus != null) ...[
-                  const SizedBox(height: 10),
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: _healthOk ? DawrakColors.softSuccessBg(context) : DawrakColors.softDangerBg(context),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: _healthOk ? DawrakColors.softSuccessFg(context) : DawrakColors.softDangerFg(context),
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          _healthOk ? Icons.check_circle_outline : Icons.error_outline,
-                          size: 18,
-                          color: _healthOk ? DawrakColors.softSuccessFg(context) : DawrakColors.softDangerFg(context),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            _healthStatus!,
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                              color: _healthOk ? DawrakColors.softSuccessFg(context) : DawrakColors.softDangerFg(context),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: _testingServer ? null : _pingServer,
-                        icon: _testingServer
-                            ? const SizedBox(
-                                width: 15,
-                                height: 15,
-                                child: CircularProgressIndicator(strokeWidth: 2),
-                              )
-                            : const Icon(Icons.wifi_tethering, size: 18),
-                        label: const Text('اختبار الاتصال'),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: ElevatedButton.icon(
-                        onPressed: _editServerUrl,
-                        icon: const Icon(Icons.edit_outlined, size: 18),
-                        label: const Text('تعديل الرابط'),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
-
-        // 5. Rules & Driver Support
+        // 4. Rules & Driver Support
         if (widget.rules != null || widget.onOpenComplaint != null) ...[
-          const SizedBox(height: 18),
           _SectionHeader(title: 'العدالة والدعم', icon: Icons.verified_user_outlined),
           const SizedBox(height: 8),
           Card(

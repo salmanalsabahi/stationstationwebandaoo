@@ -19,6 +19,30 @@ class WebAdminRedirectScreen extends StatelessWidget {
     required this.onLogout,
   });
 
+  Future<void> _confirmLogout(BuildContext context) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('تأكيد تسجيل الخروج'),
+        content: const Text('هل تريد تسجيل الخروج من حسابك على هذا الجهاز؟'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: DawrakColors.danger,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('تسجيل الخروج'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      onLogout();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -36,11 +60,6 @@ class WebAdminRedirectScreen extends StatelessWidget {
               nightMode ? Icons.wb_sunny_outlined : Icons.dark_mode_outlined,
               color: accent,
             ),
-          ),
-          IconButton(
-            tooltip: 'تسجيل الخروج',
-            onPressed: onLogout,
-            icon: const Icon(Icons.logout),
           ),
         ],
       ),
@@ -64,7 +83,7 @@ class WebAdminRedirectScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      'صلاحيتك (${user.roleLabel}) مخصصة للوحة تحكم شركة النفط والرقابة على موقع الويب في Hostinger لعرض جداول المطابقة اليومية، تصدير تقارير CSV، وسجل التدقيق.',
+                      'صلاحيتك (${user.roleLabel}) مخصصة للوحة تحكم شركة النفط والرقابة على موقع الويب لعرض جداول المطابقة اليومية، تصدير تقارير CSV، وسجل التدقيق.',
                       style: theme.textTheme.bodyMedium,
                       textAlign: TextAlign.center,
                     ),
@@ -98,7 +117,7 @@ class WebAdminRedirectScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 10),
                     OutlinedButton.icon(
-                      onPressed: onLogout,
+                      onPressed: () => _confirmLogout(context),
                       icon: const Icon(Icons.logout),
                       label: const Text('تسجيل الخروج'),
                     ),

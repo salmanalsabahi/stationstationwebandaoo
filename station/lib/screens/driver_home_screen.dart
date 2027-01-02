@@ -597,11 +597,6 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
             onPressed: () => _refreshAll(),
             icon: const Icon(Icons.refresh),
           ),
-          IconButton(
-            tooltip: 'تسجيل الخروج',
-            onPressed: widget.onLogout,
-            icon: const Icon(Icons.logout),
-          ),
         ],
       ),
       body: Column(

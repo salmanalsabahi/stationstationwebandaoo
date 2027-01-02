@@ -1397,7 +1397,7 @@ app.get('/api/v1/admin/overview', requireAuth, requireRoles('admin', 'support'),
 app.post('/api/v1/admin/broadcast', requireAuth, requireRoles('admin'), async (req: AuthedRequest, res: Response) => {
   try {
     const { title, message, audience, severity } = req.body ?? {};
-    if (typeof title !== 'string' || title.trim().length < 3 || typeof message !== 'string' || message.trim().length < 5) {
+    if (typeof title !== 'string' || title.trim().length < 2 || typeof message !== 'string' || message.trim().length < 2) {
       throw new DomainError(400, 'INVALID_BROADCAST', 'يرجى إدخال عنوان التعميم ونص الرسالة بشكل واضح.');
     }
     const validAudience = audience === 'drivers' || audience === 'stations' ? audience : 'all';
@@ -1466,7 +1466,7 @@ app.post('/api/v1/admin/users/:id/notify', requireAuth, requireRoles('admin', 's
     if (!Number.isFinite(targetUserId) || targetUserId <= 0) {
       throw new DomainError(400, 'INVALID_USER', 'معرف المستخدم غير صالح.');
     }
-    if (typeof title !== 'string' || title.trim().length < 2 || typeof message !== 'string' || message.trim().length < 3) {
+    if (typeof title !== 'string' || title.trim().length < 2 || typeof message !== 'string' || message.trim().length < 2) {
       throw new DomainError(400, 'INVALID_NOTIFICATION', 'يرجى كتابة عنوان ونص الإشعار بشكل واضح.');
     }
     const targetUser = await dbGet<{ id: number; name: string; status: string }>(

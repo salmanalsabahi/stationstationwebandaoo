@@ -822,11 +822,6 @@ class _StationOpsScreenState extends State<StationOpsScreen> {
             onPressed: _openSettingsScreen,
             icon: const Icon(Icons.settings_outlined),
           ),
-          IconButton(
-            tooltip: 'تسجيل الخروج',
-            onPressed: widget.onLogout,
-            icon: const Icon(Icons.logout),
-          ),
         ],
       ),
       body: Column(
